@@ -1,14 +1,14 @@
 # ==============================================================================
-# app.R — ClinVar Germline Re-Mapper (Aplicación R Shiny)
-# Remapeo clínico de variantes germinales en ClinVar y Franklin (ACMG)
-# Incluye:
-#  1. Modo óptimo: 3 columnas (HGNC + HGVS.c + Transcrito)
-#  2. Modo alternativo: 3 columnas (HGNC + HGVS.c + HGVS.p) con verificación proteica
-#     y priorización racional (1º MANE más reciente -> anterior, 2º Canónicos, 3º No canónicos)
-#  3. Modo último recurso: 2 columnas (HGNC + HGVS.c) usando último MANE Select
-#  4. Columnas extra no evaluadas (ej. Veredicto_Previo) + Transcrito y versión usados en output/Excel
-#  5. Caché local en disco (cachem) + control de latencia NCBI + historial en tiempo real
-#  6. Exportación a Excel (.xlsx) con código de colores por veredicto
+# app.R — ClinVar Germline Re-Mapper (R Shiny Application)
+# Clinical re-mapping of germline variants in ClinVar and Franklin (ACMG)
+# Features:
+#  1. Optimal mode: 3 columns (HGNC + HGVS.c + Transcript)
+#  2. Alternative mode: 3 columns (HGNC + HGVS.c + HGVS.p) with protein verification
+#     and rational prioritization (1st latest MANE -> prior MANE, 2nd Canonical, 3rd Non-canonical)
+#  3. Last-resort mode: 2 columns (HGNC + HGVS.c) with MANE Select resolution
+#  4. Direct queries & preserved extra columns
+#  5. Local cache + NCBI query rate control + real-time history
+#  6. Excel export with clinical color coding
 # ==============================================================================
 
 library(shiny)
@@ -25,17 +25,17 @@ library(stringr)
 library(tibble)
 
 # ------------------------------------------------------------------------------
-# 1. CACHÉ LOCAL PERSISTENTE EN DISCO (mitiga límites de tasa de NCBI)
+# 1. LOCAL CACHE
 # ------------------------------------------------------------------------------
-dir.create("clinvar_cache_local", showWarnings = FALSE, recursive = TRUE)
+dir.create("snvreclass_local_cache", showWarnings = FALSE, recursive = TRUE)
 local_cache <- cache_disk(
-  dir = "clinvar_cache_local",
+  dir = "snvreclass_local_cache",
   max_size = 200 * 1024^2,
-  max_age = 30 * 24 * 3600 # 30 días
+  max_age = 30 * 24 * 3600 # 30 days
 )
 
-# Normalización segura de HGVS (incluye posiciones exónicas +/- intrónicas cercanas)
-normalizar_hgvs <- function(hgvs) {
+# Safe HGVS normalization (supports CDS and near-intronic variants)
+normalize_hgvs <- function(hgvs) {
   h <- str_trim(as.character(hgvs))
   h <- str_replace_all(h, "[\u2212\u2013\u2014]", "-")
   h <- str_replace_all(h, "\\s*([+\\->_*])\\s*", "\\1")
@@ -50,31 +50,31 @@ normalizar_hgvs <- function(hgvs) {
   h
 }
 
-# Coincidencia estricta HGVS para evitar falsos positivos en +/- (ej. c.123+1G>A != c.123+10G>A)
-coincide_hgvs_estricto <- function(texto_candidato, hgvs_objetivo) {
-  if (is.na(texto_candidato) || !nzchar(texto_candidato)) return(FALSE)
-  cand <- str_replace_all(texto_candidato, "[\u2212\u2013\u2014]", "-")
-  sin_bases <- str_replace(hgvs_objetivo, "(del|dup)[ACGTNacgtn]+$", "\\1")
-  objetivos <- unique(c(hgvs_objetivo, sin_bases))
-  for (obj in objetivos) {
-    esc <- str_escape(obj)
-    patron <- paste0("(^|:|\\s)", esc, "($|\\s|\\(|,|;)")
-    if (str_detect(cand, regex(patron, ignore_case = TRUE))) return(TRUE)
-    cand_sin <- str_replace_all(cand, "(del|dup)[ACGTNacgtn]+(?=$|\\s|\\(|,|;)", "\\1")
-    if (str_detect(cand_sin, regex(patron, ignore_case = TRUE))) return(TRUE)
+# Strict HGVS matching to avoid false positives on +/- offsets (e.g., c.123+1G>A != c.123+10G>A)
+hgvs_match <- function(candidate_txt, target_hgvs) {
+  if (is.na(candidate_txt) || !nzchar(candidate_txt)) return(FALSE)
+  cand <- str_replace_all(candidate_txt, "[\u2212\u2013\u2014]", "-")
+  no_bases <- str_replace(target_hgvs, "(del|dup)[ACGTNacgtn]+$", "\\1")
+  targets <- unique(c(target_hgvs, no_bases))
+  for (target in targets) {
+    esc <- str_escape(target)
+    pattern <- paste0("(^|:|\\s)", esc, "($|\\s|\\(|,|;)")
+    if (str_detect(cand, regex(pattern, ignore_case = TRUE))) return(TRUE)
+    cand_no_bases <- str_replace_all(cand, "(del|dup)[ACGTNacgtn]+(?=$|\\s|\\(|,|;)", "\\1")
+    if (str_detect(cand_no_bases, regex(pattern, ignore_case = TRUE))) return(TRUE)
   }
   FALSE
 }
 
 # ------------------------------------------------------------------------------
-# 2. RESOLUCIÓN DE ÚLTIMO MANE SELECT (TOLERANTE A FALLOS: nunca detiene el lote)
+# 2. LATEST MANE SELECT RESOLUTION & PROTEIN MATCHING
 # ------------------------------------------------------------------------------
-resolver_mane_select <- function(gen) {
+resolve_mane_select <- function(gene) {
   tryCatch({
-    if (is.na(gen) || !nzchar(gen)) return(list(transcript = "", warning = "Gen vacío."))
+    if (is.na(gene) || !nzchar(gene)) return(list(transcript = "", warning = "Empty gene symbol."))
     req_gene <- request(paste0(
       "https://rest.ensembl.org/lookup/symbol/homo_sapiens/",
-      URLencode(gen, reserved = TRUE),
+      URLencode(gene, reserved = TRUE),
       "?expand=1;content-type=application/json"
     )) |> req_timeout(8) |> req_error(is_error = function(resp) FALSE)
 
@@ -82,13 +82,13 @@ resolver_mane_select <- function(gen) {
     if (resp_status(resp_gene_raw) != 200) {
       return(list(
         transcript = "",
-        warning = sprintf("Ensembl no encontró MANE Select para %s (HTTP %d); continúa por gen y HGVS.", gen, resp_status(resp_gene_raw))
+        warning = sprintf("Ensembl did not find MANE Select for %s (HTTP %d); continuing by gene and HGVS.", gene, resp_status(resp_gene_raw))
       ))
     }
     resp_gene <- resp_body_json(resp_gene_raw)
     ensg_id <- resp_gene$id
     if (is.null(ensg_id) || !nzchar(ensg_id)) {
-      return(list(transcript = "", warning = sprintf("Sin identificador Ensembl para %s; continúa por gen y HGVS.", gen)))
+      return(list(transcript = "", warning = sprintf("No Ensembl ID found for %s; continuing by gene and HGVS.", gene)))
     }
 
     req_mane <- request(paste0(
@@ -106,17 +106,17 @@ resolver_mane_select <- function(gen) {
         }
       }
     }
-    list(transcript = "", warning = sprintf("Sin MANE Select disponible para %s; continúa por gen y HGVS.", gen))
+    list(transcript = "", warning = sprintf("No MANE Select available for %s; continuing by gene and HGVS.", gene))
   }, error = function(e) {
     list(
       transcript = "",
-      warning = sprintf("Fallo al consultar MANE Select para %s (%s); la ejecución continuó sin detenerse.", gen, conditionMessage(e))
+      warning = sprintf("Failed to query MANE Select for %s (%s); execution continued without stopping.", gene, conditionMessage(e))
     )
   })
 }
 
-# Normalización flexible de HGVS.p y priorización racional de transcritos (MANE -> Canónico -> No canónico)
-normalizar_proteina <- function(p_raw) {
+# Flexible HGVS.p normalization and rational transcript prioritization (MANE -> Canonical -> Non-canonical)
+normalize_protein <- function(p_raw) {
   p <- str_trim(as.character(p_raw %||% ""))
   if (!nzchar(p)) return("")
   p <- str_replace_all(p, "\\s+", "")
@@ -127,102 +127,108 @@ normalizar_proteina <- function(p_raw) {
   p
 }
 
-coincide_proteina <- function(p_cand, p_obj) {
-  if (!nzchar(p_cand) || !nzchar(p_obj)) return(FALSE)
+protein_match <- function(p_cand, p_target) {
+  if (!nzchar(p_cand) || !nzchar(p_target)) return(FALSE)
   norm_key <- function(s) {
-    k <- tolower(sub("^p\\.", "", normalizar_proteina(s)))
+    k <- tolower(sub("^p\\.", "", normalize_protein(s)))
     k <- str_replace_all(k, "\\*", "ter")
     k
   }
   k1 <- norm_key(p_cand)
-  k2 <- norm_key(p_obj)
+  k2 <- norm_key(p_target)
   identical(k1, k2) || identical(str_replace(k1, "fs.*$", "fs"), str_replace(k2, "fs.*$", "fs"))
 }
 
-resolver_transcrito_por_proteina <- function(gen, hgvs_c, hgvs_p, delay_sec) {
-  mane <- resolver_mane_select(gen)
+resolve_transcript_by_protein <- function(gene, hgvs_c, hgvs_p, delay_sec) {
+  mane <- resolve_mane_select(gene)
   mane_acc <- mane$transcript %||% ""
   mane_base <- sub("\\..*$", "", mane_acc)
-  p_obj <- normalizar_proteina(hgvs_p)
+  p_target <- normalize_protein(hgvs_p)
 
-  # 1. Buscar coincidencias exactas HGVS.c + HGVS.p en ClinVar y puntuar por prioridad racional
+  # 1. Search exact HGVS.c + HGVS.p matches in ClinVar and score by rational priority
   tryCatch({
     Sys.sleep(max(0.38, delay_sec))
-    termino <- sprintf('("%s"[gene] AND "%s")', gen, hgvs_c)
-    s_url <- paste0("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=", URLencode(termino, reserved = TRUE))
-    s_res <- req_perform(request(s_url) |> req_timeout(12)) |> resp_body_json()
-    ids <- unlist(s_res$esearchresult$idlist)
+    query_term <- sprintf('("%s"[gene] AND "%s")', gene, hgvs_c)
+    search_url <- paste0(
+      "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=",
+      URLencode(query_term, reserved = TRUE)
+    )
+    search_res <- req_perform(request(search_url) |> req_timeout(12)) |> resp_body_json()
+    ids <- unlist(search_res$esearchresult$idlist)
     if (length(ids) > 0) {
       Sys.sleep(max(0.38, delay_sec))
-      sum_url <- paste0("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=clinvar&retmode=json&id=", paste(ids, collapse = ","))
-      sum_res <- req_perform(request(sum_url) |> req_timeout(12)) |> resp_body_json()
+      summary_url <- paste0(
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=clinvar&retmode=json&id=",
+        paste(ids, collapse = ",")
+      )
+      summary_res <- req_perform(request(summary_url) |> req_timeout(12)) |> resp_body_json()
       best <- NULL
       best_score <- -1
       for (id in ids) {
-        rec <- sum_res$result[[as.character(id)]]
+        rec <- summary_res$result[[as.character(id)]]
         if (is.null(rec) || is.null(rec$title)) next
-        titulo <- as.character(rec$title)
-        if (!coincide_hgvs_estricto(titulo, hgvs_c)) next
-        m_p <- str_match(titulo, "\\((p\\.[^)]+)\\)")
-        if (is.na(m_p[1, 2]) || !coincide_proteina(m_p[1, 2], p_obj)) next
-        m_tx <- str_match(titulo, "(N[MR]_[0-9]+\\.[0-9]+)")
+        title <- as.character(rec$title)
+        if (!hgvs_match(title, hgvs_c)) next
+        m_p <- str_match(title, "\\((p\\.[^)]+)\\)")
+        if (is.na(m_p[1, 2]) || !protein_match(m_p[1, 2], p_target)) next
+        m_tx <- str_match(title, "(N[MR]_[0-9]+\\.[0-9]+)")
         tx <- if (!is.na(m_tx[1, 2])) m_tx[1, 2] else mane_acc
         tx_base <- sub("\\..*$", "", tx)
         tx_ver <- suppressWarnings(as.integer(sub("^.*\\.", "", tx)))
         if (is.na(tx_ver)) tx_ver <- 0L
         if (nzchar(mane_base) && identical(tx_base, mane_base)) {
-          sc <- if (identical(tx, mane_acc)) 4000L + tx_ver else 3500L + tx_ver
-          src <- if (identical(tx, mane_acc)) "MANE Select (Ensembl)" else "MANE Select (versión previa)"
+          score <- if (identical(tx, mane_acc)) 4000L + tx_ver else 3500L + tx_ver
+          src <- if (identical(tx, mane_acc)) "MANE Select (Ensembl)" else "MANE Select (previous version)"
         } else {
-          sc <- 1000L + tx_ver
-          src <- "No canónico / RefSeq ClinVar"
+          score <- 1000L + tx_ver
+          src <- "Non-canonical / ClinVar RefSeq"
         }
-        if (sc > best_score) {
-          best_score <- sc
-          best <- list(transcript = tx, source = paste0(src, " · Coincidencia exacta (", m_p[1, 2], ")"), matched = TRUE)
+        if (score > best_score) {
+          best_score <- score
+          best <- list(transcript = tx, source = paste0(src, " · Exact match (", m_p[1, 2], ")"), matched = TRUE)
         }
       }
       if (!is.null(best)) return(best)
     }
   }, error = function(e) NULL)
 
-  # 2. Respaldo si no hay coincidencia exacta con HGVS.p
+  # 2. Fallback when no exact HGVS.p match is found
   list(
     transcript = mane_acc,
-    source = paste0(if (nzchar(mane_acc)) "MANE Select (Ensembl)" else "No resuelto", " · SIN COINCIDENCIA con ", p_obj),
+    source = paste0(if (nzchar(mane_acc)) "MANE Select (Ensembl)" else "Unresolved", " · NO MATCH with ", p_target),
     matched = FALSE
   )
 }
 
 # ------------------------------------------------------------------------------
-# 3. TRADUCCIÓN DE VEREDICTOS Y FUERZA DE REVISIÓN CLINVAR
+# 3. CLINVAR VERDICT CLASSIFICATION & REVIEW STRENGTH FORMATTING
 # ------------------------------------------------------------------------------
-traducir_veredicto <- function(veredicto_en) {
-  v <- tolower(str_trim(as.character(veredicto_en)))
-  if (str_detect(v, "conflicting")) return(list(cat = "conflicting", es = "Interpretación conflictiva"))
-  if (str_detect(v, "uncertain significance|^vus$")) return(list(cat = "vus", es = "Significado incierto (VUS)"))
-  if (str_detect(v, "pathogenic/likely pathogenic")) return(list(cat = "pathogenic", es = "Patogénica / Prob. patogénica"))
-  if (str_detect(v, "likely pathogenic")) return(list(cat = "likely_pathogenic", es = "Probablemente patogénica"))
-  if (str_detect(v, "pathogenic") && !str_detect(v, "benign")) return(list(cat = "pathogenic", es = "Patogénica"))
-  if (str_detect(v, "benign/likely benign")) return(list(cat = "benign", es = "Benigna / Prob. benigna"))
-  if (str_detect(v, "likely benign")) return(list(cat = "likely_benign", es = "Probablemente benigna"))
-  if (str_detect(v, "benign")) return(list(cat = "benign", es = "Benigna"))
-  list(cat = "vus", es = ifelse(nzchar(veredicto_en), veredicto_en, "No clasificada"))
+classify_verdict <- function(verdict_en) {
+  v <- tolower(str_trim(as.character(verdict_en)))
+  if (str_detect(v, "conflicting")) return(list(cat = "conflicting", label = "Conflicting interpretations"))
+  if (str_detect(v, "uncertain significance|^vus$")) return(list(cat = "vus", label = "Uncertain significance (VUS)"))
+  if (str_detect(v, "pathogenic/likely pathogenic")) return(list(cat = "pathogenic", label = "Pathogenic / Likely pathogenic"))
+  if (str_detect(v, "likely pathogenic")) return(list(cat = "likely_pathogenic", label = "Likely pathogenic"))
+  if (str_detect(v, "pathogenic") && !str_detect(v, "benign")) return(list(cat = "pathogenic", label = "Pathogenic"))
+  if (str_detect(v, "benign/likely benign")) return(list(cat = "benign", label = "Benign / Likely benign"))
+  if (str_detect(v, "likely benign")) return(list(cat = "likely_benign", label = "Likely benign"))
+  if (str_detect(v, "benign")) return(list(cat = "benign", label = "Benign"))
+  list(cat = "vus", label = ifelse(nzchar(verdict_en), verdict_en, "Unclassified"))
 }
 
-traducir_fuerza_clinvar <- function(review_status) {
+format_clinvar_review_strength <- function(review_status) {
   s <- tolower(str_trim(as.character(review_status)))
-  if (str_detect(s, "practice guideline")) return("★★★★ Guía práctica clínica (4/4)")
-  if (str_detect(s, "reviewed by expert panel")) return("★★★ Revisado por panel de expertos (3/4)")
-  if (str_detect(s, "multiple submitters, no conflicts")) return("★★ Múltiples remitentes, sin conflicto (2/4)")
-  if (str_detect(s, "conflicting")) return("★ Criterios proporcionados, conflicto entre remitentes (1/4)")
-  if (str_detect(s, "single submitter")) return("★ Criterios proporcionados, un remitente (1/4)")
-  if (str_detect(s, "no assertion criteria")) return("☆ Sin criterios de aserción (0/4)")
-  ifelse(nzchar(review_status), review_status, "Sin especificar")
+  if (str_detect(s, "practice guideline")) return("★★★★ Practice guideline (4/4)")
+  if (str_detect(s, "reviewed by expert panel")) return("★★★ Reviewed by expert panel (3/4)")
+  if (str_detect(s, "multiple submitters, no conflicts")) return("★★ Multiple submitters, no conflicts (2/4)")
+  if (str_detect(s, "conflicting")) return("★ Criteria provided, conflicting interpretations (1/4)")
+  if (str_detect(s, "single submitter")) return("★ Criteria provided, single submitter (1/4)")
+  if (str_detect(s, "no assertion criteria")) return("☆ No assertion criteria provided (0/4)")
+  ifelse(nzchar(review_status), review_status, "Not specified")
 }
 
 # ------------------------------------------------------------------------------
-# 4. CONSULTA NCBI CLINVAR CON LATENCIA Y PARSEO XML VCV (SCV SUBMISSIONS)
+# 4. NCBI CLINVAR QUERY WITH RATE LIMITING & VCV XML PARSING (SCV SUBMISSIONS)
 # ------------------------------------------------------------------------------
 ncbi_get <- function(url, delay_sec = 0.45) {
   Sys.sleep(max(0.35, delay_sec))
@@ -235,27 +241,27 @@ ncbi_get <- function(url, delay_sec = 0.45) {
     req_perform()
 }
 
-consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) {
-  sin_bases <- str_replace(hgvs_norm, "(del|dup)[ACGTNacgtn]+$", "\\1")
-  # Comillas dobles obligatorias en Entrez para que +/- en intrónicas sean literales
-  clausulas <- c()
-  if (nzchar(transcrito)) {
-    clausulas <- c(
-      clausulas,
-      sprintf('"%s(%s):%s"', transcrito, gen, hgvs_norm),
-      sprintf('"%s:%s"', transcrito, hgvs_norm)
+query_clinvar_vcv <- function(gene, hgvs_norm, transcript, delay_sec = 0.45) {
+  no_bases <- str_replace(hgvs_norm, "(del|dup)[ACGTNacgtn]+$", "\\1")
+  # Double quotes are required in Entrez so +/- in intronic HGVS are treated literally
+  clauses <- c()
+  if (nzchar(transcript)) {
+    clauses <- c(
+      clauses,
+      sprintf('"%s(%s):%s"', transcript, gene, hgvs_norm),
+      sprintf('"%s:%s"', transcript, hgvs_norm)
     )
   }
-  clausulas <- c(clausulas, sprintf('("%s"[gene] AND "%s")', gen, hgvs_norm))
-  if (sin_bases != hgvs_norm) {
-    clausulas <- c(clausulas, sprintf('("%s"[gene] AND "%s")', gen, sin_bases))
+  clauses <- c(clauses, sprintf('("%s"[gene] AND "%s")', gene, hgvs_norm))
+  if (no_bases != hgvs_norm) {
+    clauses <- c(clauses, sprintf('("%s"[gene] AND "%s")', gene, no_bases))
   }
-  terminos <- c(paste(unique(clausulas), collapse = " OR "))
+  terms <- c(paste(unique(clauses), collapse = " OR "))
 
   matched_id <- NULL
   matched_summary <- NULL
 
-  for (term in terminos) {
+  for (term in terms) {
     esearch_url <- paste0(
       "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=clinvar&retmode=json&retmax=15&term=",
       URLencode(term, reserved = TRUE)
@@ -274,13 +280,13 @@ consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) 
     for (vid in ids) {
       rec <- res_sum$result[[as.character(vid)]]
       if (is.null(rec)) next
-      cands <- c(rec$title %||% "")
+      candidates <- c(rec$title %||% "")
       if (!is.null(rec$variation_set)) {
         for (vs in rec$variation_set) {
-          cands <- c(cands, vs$variation_name %||% "", vs$cdna_change %||% "", unlist(vs$aliases))
+          candidates <- c(candidates, vs$variation_name %||% "", vs$cdna_change %||% "", unlist(vs$aliases))
         }
       }
-      if (any(vapply(cands, coincide_hgvs_estricto, logical(1), hgvs_objetivo = hgvs_norm))) {
+      if (any(vapply(candidates, hgvs_match, logical(1), target_hgvs = hgvs_norm))) {
         matched_id <- as.character(vid)
         matched_summary <- rec
         break
@@ -291,7 +297,7 @@ consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) 
 
   if (is.null(matched_id)) return(NULL)
 
-  # Descargar VCV XML completo para extraer todas las submissions SCV (conflictos y comentarios VUS)
+  # Download full VCV XML to extract all SCV submissions (conflicts and VUS comments)
   efetch_url <- paste0(
     "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=clinvar&rettype=vcv&is_variationid&id=",
     matched_id
@@ -301,7 +307,7 @@ consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) 
   verdict_en <- matched_summary$germline_classification$description %||%
     matched_summary$clinical_significance$description %||% "Not provided"
   verdict_date <- matched_summary$germline_classification$last_evaluated %||%
-    matched_summary$clinical_significance$last_evaluated %||% "No disponible"
+    matched_summary$clinical_significance$last_evaluated %||% "Not available"
   review_status <- matched_summary$germline_classification$review_status %||%
     matched_summary$clinical_significance$review_status %||% ""
   accession <- matched_summary$accession %||% paste0("VCV", str_pad(matched_id, 9, pad = "0"))
@@ -328,7 +334,7 @@ consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) 
       if (is.na(submitter) || !nzchar(submitter)) {
         submitter <- xml_attr(xml_find_first(a, "./ClinVarSubmissionID"), "submitter")
       }
-      if (is.na(submitter) || !nzchar(submitter)) submitter <- "Remitente no especificado"
+      if (is.na(submitter) || !nzchar(submitter)) submitter <- "Unspecified submitter"
 
       cls_node <- xml_find_first(a, "./Classification")
       sub_verdict <- xml_text(xml_find_first(cls_node, "./GermlineClassification"))
@@ -337,76 +343,76 @@ consultar_clinvar_vcv <- function(gen, hgvs_norm, transcrito, delay_sec = 0.45) 
       }
       sub_date <- xml_attr(cls_node, "DateLastEvaluated")
       if (is.na(sub_date) || !nzchar(sub_date)) sub_date <- xml_attr(sub_acc, "DateUpdated")
-      if (is.na(sub_date) || !nzchar(sub_date)) sub_date <- "Sin fecha"
+      if (is.na(sub_date) || !nzchar(sub_date)) sub_date <- "No date"
       sub_comment <- xml_text(xml_find_first(cls_node, "./Comment"))
 
       submissions[[length(submissions) + 1]] <- list(
         submitter = submitter,
-        verdict_en = sub_verdict %||% "No especificado",
-        verdict_es = traducir_veredicto(sub_verdict %||% "")$es,
+        verdict_en = sub_verdict %||% "Not specified",
+        verdict_label = classify_verdict(sub_verdict %||% "")$label,
         date = sub_date,
         comment = ifelse(is.na(sub_comment), "", sub_comment)
       )
     }
   }
 
-  tr <- traducir_veredicto(verdict_en)
-  detalle <- ""
-  if (tr$cat == "conflicting" && length(submissions) > 0) {
+  classified <- classify_verdict(verdict_en)
+  extra_detail <- ""
+  if (classified$cat == "conflicting" && length(submissions) > 0) {
     n_b <- 0L; n_lb <- 0L; n_vus <- 0L; n_lp <- 0L; n_p <- 0L
     for (s in submissions) {
-      sv <- tolower(as.character(s$verdict_en %||% s$verdict_es %||% ""))
-      if (str_detect(sv, "likely benign|probablemente benign")) {
+      sv <- tolower(as.character(s$verdict_en %||% s$verdict_label %||% ""))
+      if (str_detect(sv, "likely benign")) {
         n_lb <- n_lb + 1L
       } else if (str_detect(sv, "benign")) {
         n_b <- n_b + 1L
-      } else if (str_detect(sv, "uncertain|vus|incierto")) {
+      } else if (str_detect(sv, "uncertain|vus")) {
         n_vus <- n_vus + 1L
-      } else if (str_detect(sv, "likely pathogenic|probablemente patog")) {
+      } else if (str_detect(sv, "likely pathogenic")) {
         n_lp <- n_lp + 1L
-      } else if (str_detect(sv, "pathogenic|patog")) {
+      } else if (str_detect(sv, "pathogenic")) {
         n_p <- n_p + 1L
       }
     }
-    detalle <- sprintf(
-      "Benignas: %d | Probablemente benignas: %d | VUS: %d | Probablemente patogénicas: %d | Patogénicas: %d",
+    extra_detail <- sprintf(
+      "Benign: %d | Likely benign: %d | VUS: %d | Likely pathogenic: %d | Pathogenic: %d",
       n_b, n_lb, n_vus, n_lp, n_p
     )
-  } else if (tr$cat == "vus") {
-    comentarios <- vapply(submissions, function(s) s$comment, character(1))
-    comentarios <- comentarios[nzchar(comentarios)]
-    if (length(comentarios) > 0) {
-      detalle <- str_trunc(comentarios[1], 320)
+  } else if (classified$cat == "vus") {
+    comments <- vapply(submissions, function(s) s$comment, character(1))
+    comments <- comments[nzchar(comments)]
+    if (length(comments) > 0) {
+      extra_detail <- str_trunc(comments[1], 320)
     } else {
-      remitentes <- unique(vapply(submissions, function(s) s$submitter, character(1)))
-      detalle <- sprintf(
-        "Clasificada como VUS (%d remitente/s: %s) por evidencia clínica o funcional insuficiente.",
-        length(submissions), paste(head(remitentes, 3), collapse = ", ")
+      submitters <- unique(vapply(submissions, function(s) s$submitter, character(1)))
+      extra_detail <- sprintf(
+        "Classified as VUS (%d submitter(s): %s) due to insufficient clinical or functional evidence.",
+        length(submissions), paste(head(submitters, 3), collapse = ", ")
       )
     }
   }
 
   list(
     found = TRUE,
-    category = tr$cat,
-    verdict_es = tr$es,
+    category = classified$cat,
+    verdict = classified$label,
     verdict_date = verdict_date,
-    review_strength = traducir_fuerza_clinvar(review_status),
+    review_strength = format_clinvar_review_strength(review_status),
     source = sprintf("ClinVar (%s)", accession),
     url = paste0("https://www.ncbi.nlm.nih.gov/clinvar/variation/", matched_id, "/"),
-    detalle_adicional = detalle,
+    extra_detail = extra_detail,
     submissions = submissions
   )
 }
 
 # ------------------------------------------------------------------------------
-# 5. FALLBACK FRANKLIN + MOTOR ACMG (Ensembl VEP + gnomAD)
+# 5. FRANKLIN FALLBACK + ACMG ENGINE (Ensembl VEP + gnomAD)
 # ------------------------------------------------------------------------------
-mapear_franklin_acmg <- function(gen, hgvs_norm, transcrito) {
-  hgvs_q <- if (nzchar(transcrito)) paste0(transcrito, ":", hgvs_norm) else paste0(gen, ":", hgvs_norm)
+map_franklin_acmg <- function(gene, hgvs_norm, transcript) {
+  hgvs_query <- if (nzchar(transcript)) paste0(transcript, ":", hgvs_norm) else paste0(gene, ":", hgvs_norm)
   vep_url <- paste0(
     "https://rest.ensembl.org/vep/human/hgvs/",
-    URLencode(hgvs_q, reserved = TRUE),
+    URLencode(hgvs_query, reserved = TRUE),
     "?content-type=application/json&canonical=1&mane=1"
   )
   vep <- tryCatch(request(vep_url) |> req_timeout(8) |> req_perform() |> resp_body_json(), error = function(e) NULL)
@@ -414,12 +420,12 @@ mapear_franklin_acmg <- function(gen, hgvs_norm, transcrito) {
     return(list(
       found = FALSE,
       category = "franklin",
-      verdict_es = "No en ClinVar — Sin resolución genómica",
+      verdict = "Not in ClinVar — Unresolved genomically",
       verdict_date = format(Sys.Date(), "%Y-%m-%d"),
-      review_strength = "Sin criterios ACMG automáticos",
+      review_strength = "No automated ACMG criteria",
       source = "Franklin / Ensembl VEP",
       url = "https://franklin.genoox.com/clinical-db/home",
-      detalle_adicional = sprintf("No localizada en ClinVar ni resuelta en VEP para %s.", hgvs_q),
+      extra_detail = sprintf("Not found in ClinVar or resolved in VEP for %s.", hgvs_query),
       submissions = list()
     ))
   }
@@ -427,24 +433,24 @@ mapear_franklin_acmg <- function(gen, hgvs_norm, transcrito) {
   hit <- vep[[1]]
   chr <- sub("^chr", "", as.character(hit$seq_region_name %||% ""))
   pos <- hit$start %||% NA
-  alelos <- strsplit(hit$allele_string %||% "-/-", "/")[[1]]
-  ref <- alelos[1]; alt <- alelos[2]
+  alleles <- strsplit(hit$allele_string %||% "-/-", "/")[[1]]
+  ref <- alleles[1]; alt <- alleles[2]
   gkey <- sprintf("chr%s-%s-%s-%s-hg38", chr, pos, ref, alt)
   franklin_url <- paste0("https://franklin.genoox.com/clinical-db/variant/snp/", gkey)
 
   consequence <- hit$most_severe_consequence %||% "unknown"
-  criterios <- c()
-  puntos <- 0
+  criteria <- c()
+  points <- 0
 
-  es_splice_canonico <- str_detect(hgvs_norm, "[+-][12]([^0-9]|$)")
-  if (str_detect(consequence, "stop_gained|frameshift|splice_donor|splice_acceptor|start_lost") || es_splice_canonico) {
-    criterios <- c(criterios, "PVS1")
-    puntos <- puntos + 8
+  is_canonical_splice <- str_detect(hgvs_norm, "[+-][12]([^0-9]|$)")
+  if (str_detect(consequence, "stop_gained|frameshift|splice_donor|splice_acceptor|start_lost") || is_canonical_splice) {
+    criteria <- c(criteria, "PVS1")
+    points <- points + 8
   }
 
-  mv_q <- if (nchar(ref) == 1 && nchar(alt) == 1) sprintf("chr%s:g.%s%s>%s", chr, pos, ref, alt) else paste(gen, hgvs_norm)
+  mv_query <- if (nchar(ref) == 1 && nchar(alt) == 1) sprintf("chr%s:g.%s%s>%s", chr, pos, ref, alt) else paste(gene, hgvs_norm)
   mv_url <- paste0(
-    "https://myvariant.info/v1/query?q=", URLencode(mv_q, reserved = TRUE),
+    "https://myvariant.info/v1/query?q=", URLencode(mv_query, reserved = TRUE),
     "&assembly=hg38&size=1&fields=gnomad_exome.af.af,gnomad_genome.af.af,dbnsfp.revel.score,cadd.phred"
   )
   mv <- tryCatch(request(mv_url) |> req_timeout(8) |> req_perform() |> resp_body_json(), error = function(e) NULL)
@@ -456,54 +462,54 @@ mapear_franklin_acmg <- function(gen, hgvs_norm, transcrito) {
   }
 
   if (!is.na(gnomad_af) && gnomad_af > 0.05) {
-    criterios <- c(criterios, "BA1"); puntos <- puntos - 8
+    criteria <- c(criteria, "BA1"); points <- points - 8
   } else if (!is.na(gnomad_af) && gnomad_af > 0.01) {
-    criterios <- c(criterios, "BS1"); puntos <- puntos - 4
+    criteria <- c(criteria, "BS1"); points <- points - 4
   } else if (is.na(gnomad_af) || gnomad_af < 0.0001) {
-    criterios <- c(criterios, "PM2_Supporting"); puntos <- puntos + 1
+    criteria <- c(criteria, "PM2_Supporting"); points <- points + 1
   }
 
-  cls_acmg <- if ("BA1" %in% criterios || puntos <= -7) {
-    "Benigna (ACMG)"
-  } else if (puntos >= 10) {
-    "Patogénica (ACMG)"
-  } else if (puntos >= 6) {
-    "Probablemente patogénica (ACMG)"
-  } else if (puntos <= -2) {
-    "Probablemente benigna (ACMG)"
+  acmg_class <- if ("BA1" %in% criteria || points <= -7) {
+    "Benign (ACMG)"
+  } else if (points >= 10) {
+    "Pathogenic (ACMG)"
+  } else if (points >= 6) {
+    "Likely pathogenic (ACMG)"
+  } else if (points <= -2) {
+    "Likely benign (ACMG)"
   } else {
-    "Significado incierto (VUS)"
+    "Uncertain significance (VUS)"
   }
 
-  crit_txt <- if (length(criterios) > 0) paste(criterios, collapse = ", ") else "Sin criterios disparados"
-  resumen <- sprintf(
-    "Franklin / ACMG: %s (%s) [%s]. Consecuencia: %s. Enlace: %s",
-    cls_acmg, crit_txt, gkey, consequence, franklin_url
+  criteria_txt <- if (length(criteria) > 0) paste(criteria, collapse = ", ") else "No criteria triggered"
+  summary_txt <- sprintf(
+    "Franklin / ACMG: %s (%s) [%s]. Consequence: %s. Link: %s",
+    acmg_class, criteria_txt, gkey, consequence, franklin_url
   )
 
   list(
     found = FALSE,
     category = "franklin",
-    verdict_es = paste0("No en ClinVar — ", cls_acmg),
+    verdict = paste0("Not in ClinVar — ", acmg_class),
     verdict_date = format(Sys.Date(), "%Y-%m-%d"),
-    review_strength = paste0("ACMG: ", crit_txt),
-    source = "Franklin / Motor ACMG (VEP + gnomAD)",
+    review_strength = paste0("ACMG: ", criteria_txt),
+    source = "Franklin / ACMG Engine (VEP + gnomAD)",
     url = franklin_url,
-    detalle_adicional = resumen,
+    extra_detail = summary_txt,
     submissions = list()
   )
 }
 
-# Datos de ejemplo en formato tabular (incluye columna extra no evaluada: Veredicto_Previo)
-ejemplo_inicial <- tibble(
-  Gen_HGNC = c("BRCA1", "BRCA2", "CFTR", "CHEK2", "TTN", "TTN"),
-  Cambio_HGVS = c("c.5277+1G>A", "c.5946del", "c.2562T>G", "c.470T>C", "c.1000A>T", "c.1000A>C"),
-  Transcrito = c("NM_007294.4", "NM_000059.4", "NM_000492.4", "NM_007194.4", "NM_001267550.2", "NM_001267550.2"),
-  Veredicto_Previo = c("Patogénica", "Patogénica", "VUS", "Probablemente patogénica", "VUS", "Sin clasificar")
+# Initial sample data in tabular format (includes unevaluated extra column: Previous_Verdict)
+initial_example <- tibble(
+  HGNC_Gene = c("BRCA1", "BRCA2", "CFTR", "CHEK2", "TTN", "TTN"),
+  HGVS_Change = c("c.5277+1G>A", "c.5946del", "c.2562T>G", "c.470T>C", "c.1000A>T", "c.1000A>C"),
+  Transcript = c("NM_007294.4", "NM_000059.4", "NM_000492.4", "NM_007194.4", "NM_001267550.2", "NM_001267550.2"),
+  Previous_Verdict = c("Pathogenic", "Pathogenic", "VUS", "Likely pathogenic", "VUS", "Unclassified")
 )
 
 # ------------------------------------------------------------------------------
-# 6. INTERFAZ SHINY (bslib) — INPUT TABULAR EDITABLE + COLUMNAS EXTRA
+# 6. SHINY UI (bslib) — EDITABLE TABULAR INPUT + EXTRA COLUMNS
 # ------------------------------------------------------------------------------
 ui <- page_fluid(
   theme = bs_theme(version = 5, bootswatch = "flatly", primary = "#007A33"),
@@ -539,17 +545,17 @@ ui <- page_fluid(
     ),
     div(
       class = "d-flex gap-2",
-      actionButton("btn_ejecutar", "Ejecutar mapeo", class = "btn-primary"),
-      downloadButton("btn_excel", "Exportar Excel (.xlsx)", class = "btn-outline-secondary")
+      actionButton("btn_run", "Run mapping", class = "btn-primary"),
+      downloadButton("btn_excel", "Export Excel (.xlsx)", class = "btn-outline-secondary")
     )
   ),
   card(
     card_header(
       span(
-        "1. Tabla editable de variantes (doble clic en cualquier celda para modificar) ",
+        "1. Editable variant table (double-click any cell to edit) ",
         bslib::tooltip(
           icon("circle-info"),
-          "1º Óptimo: 3 col. (Gen HGNC + HGVS.c + Transcrito). 2º Si falta transcrito: 3 col. con HGVS.p (prioriza MANE más reciente -> anterior -> canónicos -> no canónicos). 3º Último recurso: 2 col. (Gen + HGVS.c con último MANE Select). Columnas extra a la derecha (ej. Veredicto_Previo) se conservan sin evaluar en el Excel."
+          "1st Optimal: 3 cols (HGNC Gene + HGVS.c + Transcript). 2nd If transcript is missing: 3 cols with HGVS.p (prioritizes latest MANE -> previous MANE -> canonical -> non-canonical). 3rd Last resort: 2 cols (Gene + HGVS.c using latest MANE Select). Extra columns on the right (e.g., Previous_Verdict) are preserved unevaluated in the Excel export."
         )
       )
     ),
@@ -557,46 +563,46 @@ ui <- page_fluid(
       layout_columns(
         col_widths = c(4, 3, 3, 2),
         selectInput(
-          "modo_columnas",
-          "Columnas evaluadas",
+          "column_mode",
+          "Evaluated columns",
           choices = c(
-            "3 col: Gen + HGVS.c + Transcrito (Óptimo · Recomendado)" = "3col",
-            "3 col: Gen + HGVS.c + HGVS.p (Si falta transcrito · Verifica proteína)" = "3col_protein",
-            "2 col: Gen + HGVS.c (Solo sin transcrito ni HGVS.p · MANE Select)" = "2col"
+            "3 col: Gene + HGVS.c + Transcript (Optimal · Recommended)" = "3col",
+            "3 col: Gene + HGVS.c + HGVS.p (Missing transcript · Verifies protein)" = "3col_protein",
+            "2 col: Gene + HGVS.c (Only if no transcript or HGVS.p · MANE Select)" = "2col"
           ),
           selected = "3col"
         ),
-        fileInput("archivo_csv", "Importar CSV / TSV", accept = c(".csv", ".tsv", ".txt")),
+        fileInput("csv_file", "Import CSV / TSV", accept = c(".csv", ".tsv", ".txt")),
         div(
-          textInput("nueva_col_extra", "Añadir columna extra (no evaluada)", value = "Veredicto_Previo"),
+          textInput("new_extra_col", "Add extra column (unevaluated)", value = "Previous_Verdict"),
           div(
             class = "d-flex flex-wrap gap-1",
-            actionButton("btn_add_col", "+ Añadir columna extra", class = "btn-sm btn-outline-secondary"),
-            actionButton("btn_del_extra_cols", "Eliminar columnas extra", class = "btn-sm btn-outline-danger")
+            actionButton("btn_add_col", "+ Add extra column", class = "btn-sm btn-outline-secondary"),
+            actionButton("btn_del_extra_cols", "Remove extra columns", class = "btn-sm btn-outline-danger")
           )
         ),
         div(
           class = "pt-4 d-flex flex-column gap-2",
-          actionButton("btn_add_row", "+ Añadir fila", class = "btn-sm btn-outline-primary"),
-          actionButton("btn_aclarar_tabla", "Aclarar tabla", class = "btn-sm btn-outline-danger"),
+          actionButton("btn_add_row", "+ Add row", class = "btn-sm btn-outline-primary"),
+          actionButton("btn_clear_table", "Clear table", class = "btn-sm btn-outline-danger"),
           sliderInput(
-            "latencia_ms",
+            "latency_ms",
             span(
-              "Latencia NCBI (ms) ",
+              "NCBI latency (ms) ",
               bslib::tooltip(
                 icon("circle-info"),
-                "Cada variante se consulta individualmente con NCBI, que limita a 3 consultas por segundo por IP (mínimo 350 ms entre peticiones para evitar bloqueos)."
+                "Each variant is queried individually against NCBI, which enforces a 3 requests/second rate limit per IP (minimum 350 ms between requests to prevent blocking)."
               )
             ),
             min = 350, max = 2000, value = 450, step = 50
           ),
           checkboxInput(
-            "ignorar_cache",
+            "bypass_cache",
             span(
-              "Omitir caché local ",
+              "Bypass local cache ",
               bslib::tooltip(
                 icon("circle-info"),
-                "Déjalo desmarcado para recuperar al instante variantes ya guardadas en disco sin esperar a NCBI. Márcalo solo si deseas forzar una consulta nueva en vivo."
+                "Leave unchecked to immediately retrieve previously cached variants from disk without waiting on NCBI. Check only if you want to force a fresh live query."
               )
             ),
             FALSE
@@ -604,186 +610,186 @@ ui <- page_fluid(
         )
       ),
       conditionalPanel(
-        condition = "input.modo_columnas == '3col_protein'",
+        condition = "input.column_mode == '3col_protein'",
         div(
           class = "alert alert-success p-2 small",
-          strong("Verificación por cambio proteico (HGVS.p): "),
-          "Alternativa cuando falta el transcrito (el modo óptimo es 3 col. con transcrito). Prioriza 1º MANE (más nuevo a anterior), 2º canónicos y 3º no canónicos, reportando el transcrito y versión exactos en la salida. ",
-          strong("Aviso: "),
-          "este modo puede ser el más lento, ya que evaluar múltiples transcritos multiplica el número de consultas y la latencia total."
+          strong("Protein change verification (HGVS.p): "),
+          "Alternative when transcript is unavailable (optimal mode is 3 cols with transcript). Prioritizes 1st MANE (latest to previous), 2nd canonical, and 3rd non-canonical, reporting the exact transcript and version in the output. ",
+          strong("Note: "),
+          "this mode may be the slowest, as evaluating multiple transcripts multiplies the number of queries and total latency."
         )
       ),
       conditionalPanel(
-        condition = "input.modo_columnas == '2col'",
+        condition = "input.column_mode == '2col'",
         div(
           class = "alert alert-warning p-2 small",
-          strong("Advertencia MANE Select (último recurso): "),
-          "Úsalo solo si no dispones ni de transcrito ni de HGVS.p. Se aplicará el último MANE Select de Ensembl; si falla en algún gen, continuará buscando por gen y HGVS.c."
+          strong("MANE Select warning (last resort): "),
+          "Use only if neither transcript nor HGVS.p is available. The latest Ensembl MANE Select transcript will be applied; if lookup fails for a gene, it will continue searching by gene and HGVS.c."
         )
       ),
-      DTOutput("tabla_input_editable")
+      DTOutput("editable_input_table")
     )
   ),
   navset_card_tab(
-    nav_panel("2. Resultados (con columnas extra conservadas)", DTOutput("tabla_resultados")),
-    nav_panel("3. Historial en tiempo real", DTOutput("tabla_historial")),
+    nav_panel("2. Results (with extra columns preserved)", DTOutput("results_table")),
+    nav_panel("3. Real-time history", DTOutput("history_table")),
     nav_panel(
-      "4. Caché local",
-      p("Los resultados consultados se almacenan localmente en ./clinvar_cache_local para evitar bloqueos de IP en NCBI."),
-      actionButton("btn_limpiar_cache", "Vaciar caché local", class = "btn-outline-danger btn-sm")
+      "4. Local cache",
+      p("Queried results are stored locally in ./snvreclass_local_cache to avoid NCBI IP rate-limit blocks."),
+      actionButton("btn_clear_cache", "Clear local cache", class = "btn-outline-danger btn-sm")
     )
   )
 )
 
 # ------------------------------------------------------------------------------
-# 7. SERVIDOR SHINY
+# 7. SHINY SERVER
 # ------------------------------------------------------------------------------
 server <- function(input, output, session) {
   rv <- reactiveValues(
-    tabla_entrada = ejemplo_inicial,
-    resultados = NULL,
-    historial = tibble(
-      Hora = character(),
-      Gen = character(),
+    input_table = initial_example,
+    results = NULL,
+    history = tibble(
+      Time = character(),
+      Gene = character(),
       HGVS = character(),
-      Transcrito = character(),
-      Origen = character(),
-      Latencia_ms = numeric(),
-      Veredicto = character()
+      Transcript = character(),
+      Source = character(),
+      Latency_ms = numeric(),
+      Verdict = character()
     )
   )
 
-  # Importar CSV directamente a la tabla editable (conservando todas las columnas extra)
-  observeEvent(input$archivo_csv, {
-    req(input$archivo_csv)
+  # Import CSV directly into the editable table (preserving all extra columns)
+  observeEvent(input$csv_file, {
+    req(input$csv_file)
     df <- tryCatch(
-      readr::read_delim(input$archivo_csv$datapath, delim = NULL, show_col_types = FALSE),
+      readr::read_delim(input$csv_file$datapath, delim = NULL, show_col_types = FALSE),
       error = function(e) NULL
     )
     if (!is.null(df) && nrow(df) > 0) {
-      rv$tabla_entrada <- as_tibble(mutate(df, across(everything(), ~ ifelse(is.na(.x), "", as.character(.x)))))
+      rv$input_table <- as_tibble(mutate(df, across(everything(), ~ ifelse(is.na(.x), "", as.character(.x)))))
     }
   })
 
-  # Editar celdas directamente en la tabla de entrada
-  observeEvent(input$tabla_input_editable_cell_edit, {
-    info <- input$tabla_input_editable_cell_edit
-    df <- rv$tabla_entrada
+  # Edit cells directly in the input table
+  observeEvent(input$editable_input_table_cell_edit, {
+    info <- input$editable_input_table_cell_edit
+    df <- rv$input_table
     r <- info$row
-    c <- info$col + 1 # rownames = FALSE -> col es 0-based
+    c <- info$col + 1 # rownames = FALSE -> col is 0-based
     if (r >= 1 && r <= nrow(df) && c >= 1 && c <= ncol(df)) {
       df[[c]][r] <- as.character(info$value)
-      rv$tabla_entrada <- df
+      rv$input_table <- df
     }
   })
 
-  # Añadir nueva fila editable
+  # Add a new editable row
   observeEvent(input$btn_add_row, {
-    df <- rv$tabla_entrada
-    nueva_fila <- as_tibble(setNames(as.list(rep("", ncol(df))), names(df)))
-    rv$tabla_entrada <- bind_rows(df, nueva_fila)
+    df <- rv$input_table
+    new_row <- as_tibble(setNames(as.list(rep("", ncol(df))), names(df)))
+    rv$input_table <- bind_rows(df, new_row)
   })
 
-  # Añadir columna extra no evaluada (ej. Veredicto_Previo)
+  # Add an unevaluated extra column (e.g., Previous_Verdict)
   observeEvent(input$btn_add_col, {
-    col_name <- str_trim(input$nueva_col_extra %||% "")
+    col_name <- str_trim(input$new_extra_col %||% "")
     req(nzchar(col_name))
-    df <- rv$tabla_entrada
+    df <- rv$input_table
     if (!(col_name %in% names(df))) {
       df[[col_name]] <- ""
-      rv$tabla_entrada <- df
+      rv$input_table <- df
     }
   })
 
-  # Eliminar todas las columnas extra no evaluadas (conservando las columnas evaluadas)
+  # Remove all unevaluated extra columns (keeping the evaluated columns)
   observeEvent(input$btn_del_extra_cols, {
-    df <- rv$tabla_entrada
-    n_col_eval <- if (input$modo_columnas == "2col") 2 else 3
-    if (ncol(df) > n_col_eval) {
-      rv$tabla_entrada <- df[, seq_len(n_col_eval), drop = FALSE]
-      showNotification("Columnas extra eliminadas correctamente.", type = "message")
+    df <- rv$input_table
+    n_eval_cols <- if (input$column_mode == "2col") 2 else 3
+    if (ncol(df) > n_eval_cols) {
+      rv$input_table <- df[, seq_len(n_eval_cols), drop = FALSE]
+      showNotification("Extra columns removed successfully.", type = "message")
     }
   })
 
-  # Aclarar tabla importada (reinicia filas, columnas extra y resultados)
-  observeEvent(input$btn_aclarar_tabla, {
-    rv$tabla_entrada <- if (input$modo_columnas == "3col") {
-      tibble(Gen_HGNC = "", HGVS_c = "", Transcrito = "")
-    } else if (input$modo_columnas == "3col_protein") {
-      tibble(Gen_HGNC = "", HGVS_c = "", HGVS_p = "")
+  # Clear table (resets rows, extra columns, and results)
+  observeEvent(input$btn_clear_table, {
+    rv$input_table <- if (input$column_mode == "3col") {
+      tibble(HGNC_Gene = "", HGVS_c = "", Transcript = "")
+    } else if (input$column_mode == "3col_protein") {
+      tibble(HGNC_Gene = "", HGVS_c = "", HGVS_p = "")
     } else {
-      tibble(Gen_HGNC = "", HGVS_c = "")
+      tibble(HGNC_Gene = "", HGVS_c = "")
     }
-    rv$resultados <- NULL
-    showNotification("Tabla aclarada correctamente.", type = "message")
+    rv$results <- NULL
+    showNotification("Table cleared successfully.", type = "message")
   })
 
-  output$tabla_input_editable <- renderDT({
+  output$editable_input_table <- renderDT({
     datatable(
-      rv$tabla_entrada,
+      rv$input_table,
       editable = list(target = "cell"),
       rownames = FALSE,
       options = list(pageLength = 10, scrollX = TRUE, dom = "tip")
     )
   })
 
-  observeEvent(input$btn_ejecutar, {
-    df <- rv$tabla_entrada
+  observeEvent(input$btn_run, {
+    df <- rv$input_table
     req(df, nrow(df) > 0)
-    n_col_eval <- if (input$modo_columnas == "2col") 2 else 3
-    if (ncol(df) < n_col_eval) {
-      showNotification(sprintf("Se requieren al menos %d columnas.", n_col_eval), type = "error")
+    n_eval_cols <- if (input$column_mode == "2col") 2 else 3
+    if (ncol(df) < n_eval_cols) {
+      showNotification(sprintf("At least %d columns are required.", n_eval_cols), type = "error")
       return()
     }
 
-    delay_sec <- input$latencia_ms / 1000
+    delay_sec <- input$latency_ms / 1000
     n <- nrow(df)
     out_rows <- vector("list", n)
-    t_inicio_lote <- Sys.time()
+    batch_start_time <- Sys.time()
 
-    fmt_seg <- function(seg) {
-      s <- max(0L, as.integer(round(seg)))
+    format_seconds <- function(sec) {
+      s <- max(0L, as.integer(round(sec)))
       sprintf("%02d:%02d", s %/% 60L, s %% 60L)
     }
 
-    withProgress(message = "Mapeando variantes en ClinVar / Franklin...", value = 0, {
+    withProgress(message = "Mapping variants in ClinVar / Franklin...", value = 0, {
       for (i in seq_len(n)) {
         t0 <- Sys.time()
-        gen <- toupper(str_trim(as.character(df[[1]][i])))
+        gene <- toupper(str_trim(as.character(df[[1]][i])))
         hgvs_raw <- str_trim(as.character(df[[2]][i]))
-        if (!nzchar(gen) || !nzchar(hgvs_raw)) next
+        if (!nzchar(gene) || !nzchar(hgvs_raw)) next
 
-        hgvs_norm <- normalizar_hgvs(hgvs_raw)
-        trans_in <- if (input$modo_columnas == "3col") str_trim(as.character(df[[3]][i])) else ""
-        prot_in <- if (input$modo_columnas == "3col_protein") normalizar_proteina(df[[3]][i]) else ""
+        hgvs_norm <- normalize_hgvs(hgvs_raw)
+        tx_in <- if (input$column_mode == "3col") str_trim(as.character(df[[3]][i])) else ""
+        prot_in <- if (input$column_mode == "3col_protein") normalize_protein(df[[3]][i]) else ""
 
-        # Bloque tolerante a fallos por variante: un colapso en MANE Select nunca detiene el lote
+        # Fault-tolerant per-variant block: a MANE Select failure never halts the batch
         res <- tryCatch({
-          key_3 <- if (input$modo_columnas == "3col") trans_in else if (input$modo_columnas == "3col_protein") prot_in else "MANE"
-          cache_key <- tolower(gsub("[^a-zA-Z0-9]", "_", paste(input$modo_columnas, gen, hgvs_norm, key_3, sep = "_")))
-          cached <- if (!input$ignorar_cache) local_cache$get(cache_key) else key_missing()
+          key_3 <- if (input$column_mode == "3col") tx_in else if (input$column_mode == "3col_protein") prot_in else "MANE"
+          cache_key <- tolower(gsub("[^a-zA-Z0-9]", "_", paste(input$column_mode, gene, hgvs_norm, key_3, sep = "_")))
+          cached <- if (!input$bypass_cache) local_cache$get(cache_key) else key_missing()
 
           if (!is.key_missing(cached)) {
             cached$from_cache <- TRUE
             cached
           } else {
-            trans_usado <- trans_in
-            origen_tx <- if (nzchar(trans_in)) "Usuario" else "No resuelto"
-            if (input$modo_columnas == "3col_protein" && nzchar(prot_in)) {
-              prot_res <- resolver_transcrito_por_proteina(gen, hgvs_norm, prot_in, delay_sec)
-              trans_usado <- prot_res$transcript
-              origen_tx <- prot_res$source
-            } else if (!nzchar(trans_usado)) {
-              mane_res <- resolver_mane_select(gen)
-              trans_usado <- mane_res$transcript
-              origen_tx <- if (nzchar(trans_usado)) "MANE Select (Ensembl)" else "No resuelto"
+            used_transcript <- tx_in
+            transcript_origin <- if (nzchar(tx_in)) "User" else "Unresolved"
+            if (input$column_mode == "3col_protein" && nzchar(prot_in)) {
+              prot_res <- resolve_transcript_by_protein(gene, hgvs_norm, prot_in, delay_sec)
+              used_transcript <- prot_res$transcript
+              transcript_origin <- prot_res$source
+            } else if (!nzchar(used_transcript)) {
+              mane_res <- resolve_mane_select(gene)
+              used_transcript <- mane_res$transcript
+              transcript_origin <- if (nzchar(used_transcript)) "MANE Select (Ensembl)" else "Unresolved"
             }
-            ans <- consultar_clinvar_vcv(gen, hgvs_norm, trans_usado, delay_sec)
+            ans <- query_clinvar_vcv(gene, hgvs_norm, used_transcript, delay_sec)
             if (is.null(ans)) {
-              ans <- mapear_franklin_acmg(gen, hgvs_norm, trans_usado)
+              ans <- map_franklin_acmg(gene, hgvs_norm, used_transcript)
             }
-            ans$transcrito_usado <- trans_usado
-            ans$origen_transcrito <- origen_tx
+            ans$used_transcript <- used_transcript
+            ans$transcript_origin <- transcript_origin
             ans$from_cache <- FALSE
             local_cache$set(cache_key, ans)
             ans
@@ -792,53 +798,53 @@ server <- function(input, output, session) {
           list(
             found = FALSE,
             category = "error",
-            verdict_es = paste0("Error (continuó lote): ", conditionMessage(e)),
-            verdict_date = "No disponible",
+            verdict = paste0("Error (batch continued): ", conditionMessage(e)),
+            verdict_date = "Not available",
             review_strength = "—",
             source = "Error",
-            detalle_adicional = "",
-            transcrito_usado = trans_in,
-            origen_transcrito = "Error",
+            extra_detail = "",
+            used_transcript = tx_in,
+            transcript_origin = "Error",
             from_cache = FALSE
           )
         })
 
         lat_ms <- round(as.numeric(difftime(Sys.time(), t0, units = "secs")) * 1000)
 
-        rv$historial <- bind_rows(
+        rv$history <- bind_rows(
           tibble(
-            Hora = format(Sys.time(), "%H:%M:%S"),
-            Gen = gen,
+            Time = format(Sys.time(), "%H:%M:%S"),
+            Gene = gene,
             HGVS = hgvs_norm,
-            Transcrito = res$transcrito_usado %||% trans_in,
-            Origen = ifelse(isTRUE(res$from_cache), "Caché local", res$source),
-            Latencia_ms = lat_ms,
-            Veredicto = res$verdict_es
+            Transcript = res$used_transcript %||% tx_in,
+            Source = ifelse(isTRUE(res$from_cache), "Local cache", res$source),
+            Latency_ms = lat_ms,
+            Verdict = res$verdict
           ),
-          rv$historial
+          rv$history
         )
 
-        # Conservar TODAS las columnas originales (2/3 evaluadas + cualquier columna extra como Veredicto_Previo)
+        # Preserve ALL original columns (2/3 evaluated + any extra columns such as Previous_Verdict)
         base_cols <- as.list(df[i, , drop = FALSE])
-        base_cols[["Veredicto ClinVar actual"]] <- res$verdict_es
-        base_cols[["Fecha veredicto ClinVar actual"]] <- res$verdict_date
-        base_cols[["Fuerza veredicto ClinVar actual"]] <- res$review_strength
-        base_cols[["Transcrito y versión usados"]] <- ifelse(nzchar(res$transcrito_usado %||% ""), res$transcrito_usado, "No resuelto")
-        base_cols[["Origen / Verificación transcrito"]] <- res$origen_transcrito %||% "No resuelto"
-        base_cols[["Fuente de la información"]] <- res$source
-        base_cols[["Detalle_Condicional"]] <- res$detalle_adicional %||% ""
+        base_cols[["Current ClinVar Verdict"]] <- res$verdict
+        base_cols[["Current ClinVar Verdict Date"]] <- res$verdict_date
+        base_cols[["Current ClinVar Review Strength"]] <- res$review_strength
+        base_cols[["Transcript & Version Used"]] <- ifelse(nzchar(res$used_transcript %||% ""), res$used_transcript, "Unresolved")
+        base_cols[["Transcript Source / Verification"]] <- res$transcript_origin %||% "Unresolved"
+        base_cols[["Information Source"]] <- res$source
+        base_cols[["Conditional_Detail"]] <- res$extra_detail %||% ""
         out_rows[[i]] <- as_tibble(base_cols)
 
-        transcurrido <- as.numeric(difftime(Sys.time(), t_inicio_lote, units = "secs"))
-        ratio_progreso <- i / n
-        estimado_total <- transcurrido / ratio_progreso
-        restante <- max(0, estimado_total - transcurrido)
+        elapsed <- as.numeric(difftime(Sys.time(), batch_start_time, units = "secs"))
+        progress_ratio <- i / n
+        estimated_total <- elapsed / progress_ratio
+        remaining <- max(0, estimated_total - elapsed)
         incProgress(
           1 / n,
           detail = sprintf(
-            "%d/%d (%.0f%%) · %s %s · Transcurrido: %s · Estimado: %s (restante ~%s)",
-            i, n, ratio_progreso * 100, gen, hgvs_norm,
-            fmt_seg(transcurrido), fmt_seg(estimado_total), fmt_seg(restante)
+            "%d/%d (%.0f%%) · %s %s · Elapsed: %s · Estimated: %s (remaining ~%s)",
+            i, n, progress_ratio * 100, gene, hgvs_norm,
+            format_seconds(elapsed), format_seconds(estimated_total), format_seconds(remaining)
           )
         )
       }
@@ -846,28 +852,28 @@ server <- function(input, output, session) {
 
     final_df <- bind_rows(Filter(Negate(is.null), out_rows))
     if (nrow(final_df) > 0) {
-      if (all(!nzchar(final_df$Detalle_Condicional))) {
-        final_df$Detalle_Condicional <- NULL
+      if (all(!nzchar(final_df$Conditional_Detail))) {
+        final_df$Conditional_Detail <- NULL
       } else {
-        names(final_df)[names(final_df) == "Detalle_Condicional"] <-
-          "Resumen conflicto / Resumen Franklin o VUS"
+        names(final_df)[names(final_df) == "Conditional_Detail"] <-
+          "Conflict Summary / Franklin or VUS Summary"
       }
     }
-    rv$resultados <- final_df
+    rv$results <- final_df
   })
 
-  output$tabla_resultados <- renderDT({
-    req(rv$resultados)
-    datatable(rv$resultados, options = list(pageLength = 25, scrollX = TRUE), rownames = FALSE)
+  output$results_table <- renderDT({
+    req(rv$results)
+    datatable(rv$results, options = list(pageLength = 25, scrollX = TRUE), rownames = FALSE)
   })
 
-  output$tabla_historial <- renderDT({
-    datatable(rv$historial, options = list(pageLength = 25, scrollX = TRUE), rownames = FALSE)
+  output$history_table <- renderDT({
+    datatable(rv$history, options = list(pageLength = 25, scrollX = TRUE), rownames = FALSE)
   })
 
-  observeEvent(input$btn_limpiar_cache, {
+  observeEvent(input$btn_clear_cache, {
     local_cache$reset()
-    showNotification("Caché local vaciada correctamente.", type = "message")
+    showNotification("Local cache cleared successfully.", type = "message")
   })
 
   output$btn_excel <- downloadHandler(
@@ -875,15 +881,15 @@ server <- function(input, output, session) {
       paste0("ClinVar_Germline_ReMapper_", format(Sys.Date(), "%Y%m%d"), ".xlsx")
     },
     content = function(file) {
-      req(rv$resultados)
-      df_out <- rv$resultados
+      req(rv$results)
+      df_out <- rv$results
       wb <- createWorkbook()
-      addWorksheet(wb, "Resultados_ClinVar")
-      writeDataTable(wb, "Resultados_ClinVar", df_out, tableStyle = "TableStyleLight9")
+      addWorksheet(wb, "ClinVar_Results")
+      writeDataTable(wb, "ClinVar_Results", df_out, tableStyle = "TableStyleLight9")
 
-      # Código de colores para la columna de nuevos veredictos:
-      # B = verde, LB = verde claro, VUS = gris, LP = rojo claro, P = rojo, Conflictiva = morado
-      verdict_col <- which(names(df_out) == "Veredicto ClinVar actual")
+      # Color coding for the current verdicts column:
+      # B = green, LB = light green, VUS = gray, LP = light red, P = red, Conflicting = purple
+      verdict_col <- which(names(df_out) == "Current ClinVar Verdict")
       if (length(verdict_col) == 1 && nrow(df_out) > 0) {
         st_b    <- createStyle(fgFill = "#2E7D32", fontColour = "#FFFFFF", textDecoration = "bold")
         st_lb   <- createStyle(fgFill = "#C8E6C9", fontColour = "#1B5E20", textDecoration = "bold")
@@ -895,23 +901,27 @@ server <- function(input, output, session) {
         for (r in seq_len(nrow(df_out))) {
           v <- tolower(as.character(df_out[[verdict_col]][r]))
           excel_row <- r + 1
-          if (str_detect(v, "conflictiv")) {
-            addStyle(wb, "Resultados_ClinVar", st_conf, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
-          } else if (str_detect(v, "probablemente patog")) {
-            addStyle(wb, "Resultados_ClinVar", st_lp, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
-          } else if (str_detect(v, "patog")) {
-            addStyle(wb, "Resultados_ClinVar", st_p, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
-          } else if (str_detect(v, "probablemente benign")) {
-            addStyle(wb, "Resultados_ClinVar", st_lb, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          if (str_detect(v, "conflicting")) {
+            addStyle(wb, "ClinVar_Results", st_conf, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "pathogenic\\s*/\\s*likely pathogenic")) {
+            addStyle(wb, "ClinVar_Results", st_p, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "likely pathogenic")) {
+            addStyle(wb, "ClinVar_Results", st_lp, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "pathogenic")) {
+            addStyle(wb, "ClinVar_Results", st_p, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "benign\\s*/\\s*likely benign")) {
+            addStyle(wb, "ClinVar_Results", st_b, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "likely benign")) {
+            addStyle(wb, "ClinVar_Results", st_lb, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
           } else if (str_detect(v, "benign")) {
-            addStyle(wb, "Resultados_ClinVar", st_b, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
-          } else if (str_detect(v, "vus|incierto")) {
-            addStyle(wb, "Resultados_ClinVar", st_vus, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+            addStyle(wb, "ClinVar_Results", st_b, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
+          } else if (str_detect(v, "vus|uncertain")) {
+            addStyle(wb, "ClinVar_Results", st_vus, rows = excel_row, cols = verdict_col, gridExpand = TRUE)
           }
         }
       }
 
-      setColWidths(wb, "Resultados_ClinVar", cols = seq_len(ncol(df_out)), widths = "auto")
+      setColWidths(wb, "ClinVar_Results", cols = seq_len(ncol(df_out)), widths = "auto")
       saveWorkbook(wb, file, overwrite = TRUE)
     }
   )

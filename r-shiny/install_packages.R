@@ -1,5 +1,5 @@
-# install_packages.R — Dependencias para ClinVar Germline Re-Mapper (R Shiny)
-paquetes <- c(
+# install_packages.R — Dependencies for SNV Re-Class (R Shiny)
+packages <- c(
   "shiny",
   "bslib",
   "httr2",
@@ -14,8 +14,8 @@ paquetes <- c(
   "tibble"
 )
 
-faltantes <- paquetes[!(paquetes %in% installed.packages()[, "Package"])]
-if (length(faltantes) > 0) {
-  install.packages(faltantes, dependencies = TRUE)
+missing_packages <- packages[!(packages %in% installed.packages()[, "Package"])]
+if (length(missing_packages) > 0) {
+  install.packages(missing_packages, dependencies = TRUE)
 }
-message("Dependencias listas. Ejecuta la app con: shiny::runApp('app.R')")
+message("Dependencies are ready. Run the app with: shiny::runApp('app.R')")

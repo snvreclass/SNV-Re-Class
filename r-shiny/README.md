@@ -1,35 +1,35 @@
 # ClinVar Germline Re-Mapper (R Shiny)
 
-Aplicación local en R Shiny para el remapeo clínico de variantes germinales en **ClinVar (NCBI)** y **Franklin / ACMG**, con caché local en disco, control de latencia, tabla editable y exportación a Excel (`.xlsx`) con código de colores.
+Local R Shiny application for clinical re-mapping of germline variants in **ClinVar (NCBI)** and **Franklin / ACMG**, featuring a local disk cache, NCBI rate-limit control, an editable variant table, and color-coded Excel (`.xlsx`) export.
 
-## Requisitos previos
+## Prerequisites
 
-- **R** (>= 4.2) y opcionalmente **RStudio**.
-- Conexión a internet para consultar NCBI E-utilities (ClinVar), Ensembl REST (MANE/VEP) y MyVariant.info.
+- **R** (>= 4.2) and optionally **RStudio**.
+- Internet connection to query NCBI E-utilities (ClinVar), Ensembl REST (MANE/VEP), and MyVariant.info.
 
-## Instalación y ejecución en local
+## Local installation and launch
 
-1. Abre una terminal o la consola de **RStudio** dentro de esta carpeta (`r-shiny/`).
-2. Instala las dependencias necesarias (solo la primera vez):
+1. Open a terminal or the **RStudio** console inside this folder (`r-shiny/`).
+2. Install required dependencies (first time only):
 
 ```r
 source("install_packages.R")
 ```
 
-3. Ejecuta la aplicación:
+3. Run the application:
 
 ```r
 shiny::runApp("app.R")
 ```
 
-## Modos de entrada disponibles
+## Available input modes
 
-1. **Óptimo (3 columnas con transcrito)**: `Gen_HGNC`, `HGVS_c`, `Transcrito` (ej. `NM_007294.4`).
-2. **Alternativo si falta el transcrito (3 columnas con proteína)**: `Gen_HGNC`, `HGVS_c`, `HGVS_p` (ej. `p.Arg1699Trp`). Prioriza racionalmente MANE (más reciente a anterior), canónicos y no canónicos, e indica el transcrito y versión exactos en la salida.
-3. **Último recurso (2 columnas)**: `Gen_HGNC`, `HGVS_c` (usa el último MANE Select disponible).
+1. **Optimal (3 columns with transcript)**: `HGNC_Gene`, `HGVS_c`, `Transcript` (e.g. `NM_007294.4`).
+2. **Alternative when transcript is missing (3 columns with protein)**: `HGNC_Gene`, `HGVS_c`, `HGVS_p` (e.g. `p.Arg1699Trp`). Prioritizes MANE (latest to previous), canonical, and non-canonical transcripts, reporting the exact transcript and version in the output.
+3. **Last resort (2 columns)**: `HGNC_Gene`, `HGVS_c` (uses the latest available MANE Select transcript).
 
-Cualquier columna adicional a la derecha (por ejemplo `Veredicto_Previo`) no se evalúa y se conserva íntegra en el archivo Excel generado.
+Any additional columns to the right (for example, `Previous_Verdict`) are not evaluated and are preserved intact in the exported Excel workbook.
 
-## Caché local
+## Local cache
 
-Las consultas completadas se guardan automáticamente en la carpeta `./clinvar_cache_local` junto a `app.R` para acelerar futuros remapeos y evitar límites de tasa de NCBI (máximo 3 consultas/segundo por IP).
+Completed queries are automatically cached in `./snvreclass_local_cache` next to `app.R` to speed up repeat runs and stay within NCBI rate limits (maximum 3 requests/second per IP without an API key).

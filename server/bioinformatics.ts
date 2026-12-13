@@ -113,12 +113,12 @@ async function throttledNcbiFetch(
       } catch {
         clearTimeout(timeout);
         if (attempt === 2) {
-          throw new Error('Error de conexión con NCBI E-utilities tras múltiples reintentos.');
+          throw new Error('Failed to connect to NCBI E-utilities after multiple retries.');
         }
         await sleep(800 * (attempt + 1));
       }
     }
-    throw new Error('NCBI E-utilities no respondió tras múltiples reintentos.');
+    throw new Error('NCBI E-utilities did not respond after multiple retries.');
   } finally {
     release();
   }
@@ -1418,8 +1418,8 @@ async function getGeneTranscriptCatalog(gene: string): Promise<GeneTranscriptCat
       return {
         ...empty,
         failedReason: lookupRes.transientError
-          ? `Servicio Ensembl temporalmente saturado al consultar el gen ${gene}`
-          : `Ensembl no devolvió identificador para el gen ${gene}`,
+          ? `Ensembl service temporarily rate-limited while looking up gene ${gene}`
+          : `Ensembl returned no gene identifier for ${gene}`,
       };
     }
 
@@ -1561,7 +1561,7 @@ async function getGeneTranscriptCatalog(gene: string): Promise<GeneTranscriptCat
       geometryByEnstBase,
       failedReason:
         !maneSelect && !canonicalRefseq
-          ? `Sin tránscrito MANE Select RefSeq disponible para ${gene}`
+          ? `No MANE Select RefSeq transcript available for ${gene}`
           : undefined,
     };
 
@@ -1570,7 +1570,7 @@ async function getGeneTranscriptCatalog(gene: string): Promise<GeneTranscriptCat
     }
     return catalog;
   } catch (err) {
-    const reason = err instanceof Error ? err.message : 'Fallo de red o servicio Ensembl';
+    const reason = err instanceof Error ? err.message : 'Ensembl network or service failure';
     return { ...empty, failedReason: reason };
   }
 }
@@ -1730,7 +1730,7 @@ async function resolveManeSelectTranscript(gene: string): Promise<{
   return {
     transcript: '',
     source: 'No resuelto',
-    failedReason: catalog.failedReason || `Sin tránscrito MANE Select RefSeq disponible para ${gene}`,
+    failedReason: catalog.failedReason || `No MANE Select RefSeq transcript available for ${gene}`,
   };
 }
 
@@ -2327,7 +2327,7 @@ async function fetchClinVarVcvXml(
       if (comments.length > 0) {
         const excerpt = comments[0].length > 340 ? `${comments[0].slice(0, 337)}...` : comments[0];
         vusSummary = `${excerpt}${
-          criteriaSet.length > 0 ? ` (Criterios citados: ${criteriaSet.slice(0, 2).join('; ')}).` : ''
+          criteriaSet.length > 0 ? ` (Cited criteria: ${criteriaSet.slice(0, 2).join('; ')}).` : ''
         }`;
       } else if (topLevelComment) {
         vusSummary = topLevelComment.length > 340 ? `${topLevelComment.slice(0, 337)}...` : topLevelComment;
@@ -2336,10 +2336,10 @@ async function fetchClinVarVcvXml(
           .slice(0, 3)
           .map((s) => s.submitter)
           .join(', ');
-        vusSummary = `Clasificada como VUS por ${submissions.length || 1} remitente(s)${
+        vusSummary = `Classified as VUS by ${submissions.length || 1} submitter(s)${
           submitterList ? ` (${submitterList})` : ''
-        } debido a evidencia clínica, funcional o de segregación insuficiente para establecer patogenicidad o benignidad${
-          criteriaSet.length > 0 ? ` bajo ${criteriaSet.slice(0, 2).join(', ')}` : ''
+        } due to insufficient clinical, functional, or segregation evidence to establish pathogenicity or benignity${
+          criteriaSet.length > 0 ? ` under ${criteriaSet.slice(0, 2).join(', ')}` : ''
         }.`;
       }
     }
@@ -2482,8 +2482,8 @@ async function mapWithFranklinAndAcmg(
       strength: 'Muy fuerte',
       direction: 'Patogénico',
       evidence: isCanonicalSpliceOffset
-        ? `Variante en sitio canónico de splicing (±1/±2) detectada en ${normalizedHgvs} (${consequence}).`
-        : `Variante nula predicha (${consequence}) en el tránscrito ${vep?.transcriptUsed || transcript || gene}.`,
+        ? `Canonical splice-site variant (±1/±2) detected at ${normalizedHgvs} (${consequence}).`
+        : `Predicted null variant (${consequence}) in transcript ${vep?.transcriptUsed || transcript || gene}.`,
     });
     points += 8;
   }
@@ -2494,7 +2494,7 @@ async function mapWithFranklinAndAcmg(
       code: 'BA1',
       strength: 'Independiente',
       direction: 'Benigno',
-      evidence: `Frecuencia alélica en gnomAD elevada (${(gnomadAf * 100).toFixed(2)}% > 5%).`,
+      evidence: `Elevated gnomAD allele frequency (${(gnomadAf * 100).toFixed(2)}% > 5%).`,
     });
     points -= 8;
   } else if (gnomadAf !== null && gnomadAf > 0.01) {
@@ -2502,7 +2502,7 @@ async function mapWithFranklinAndAcmg(
       code: 'BS1',
       strength: 'Fuerte',
       direction: 'Benigno',
-      evidence: `Frecuencia alélica en gnomAD superior al umbral clínico (${(gnomadAf * 100).toFixed(3)}% > 1%).`,
+      evidence: `gnomAD allele frequency above clinical threshold (${(gnomadAf * 100).toFixed(3)}% > 1%).`,
     });
     points -= 4;
   } else if (vep && (gnomadAf === null || gnomadAf < 0.0001)) {
@@ -2512,8 +2512,8 @@ async function mapWithFranklinAndAcmg(
       direction: 'Patogénico',
       evidence:
         gnomadAf === null
-          ? 'Ausente en controles poblacionales de gnomAD v4 (exomas/genomas).'
-          : `Extremadamente rara en gnomAD (AF = ${gnomadAf.toExponential(2)} < 0.01%).`,
+          ? 'Absent from gnomAD v4 population controls (exomes/genomes).'
+          : `Extremely rare in gnomAD (AF = ${gnomadAf.toExponential(2)} < 0.01%).`,
     });
     points += 1;
   }
@@ -2524,9 +2524,9 @@ async function mapWithFranklinAndAcmg(
 
   if (isNearIntronic && spliceAiMax !== null) {
     if (spliceAiMax >= 0.2) {
-      pathogenicInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (impacto en splicing)`);
+      pathogenicInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (predicted splicing impact)`);
     } else if (spliceAiMax < 0.1) {
-      benignInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (sin efecto en splicing)`);
+      benignInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (no predicted splicing impact)`);
     }
   }
   if (revelScore !== null) {
@@ -2550,7 +2550,7 @@ async function mapWithFranklinAndAcmg(
       code: 'PP3',
       strength: 'Soporte',
       direction: 'Patogénico',
-      evidence: `Predicción computacional deletérea: ${pathogenicInSilicoReasons.join(', ')}.`,
+      evidence: `Deleterious computational prediction: ${pathogenicInSilicoReasons.join(', ')}.`,
     });
     points += 1;
   } else if (benignInSilicoReasons.length > 0 && pathogenicInSilicoReasons.length === 0) {
@@ -2558,7 +2558,7 @@ async function mapWithFranklinAndAcmg(
       code: 'BP4',
       strength: 'Soporte',
       direction: 'Benigno',
-      evidence: `Predicción computacional benigna: ${benignInSilicoReasons.join(', ')}.`,
+      evidence: `Benign computational prediction: ${benignInSilicoReasons.join(', ')}.`,
     });
     points -= 1;
   }
@@ -2585,7 +2585,7 @@ async function mapWithFranklinAndAcmg(
       code: 'BP7',
       strength: 'Soporte',
       direction: 'Benigno',
-      evidence: `Variante ${consequence.includes('synonymous') ? 'sinónima' : 'intrónica profunda'} sin evidencia de alteración de splicing${spliceAiMax !== null ? ` (SpliceAI Δ=${spliceAiMax.toFixed(2)})` : ''}.`,
+      evidence: `${consequence.includes('synonymous') ? 'Synonymous' : 'Deep intronic'} variant with no evidence of splicing alteration${spliceAiMax !== null ? ` (SpliceAI Δ=${spliceAiMax.toFixed(2)})` : ''}.`,
     });
     points -= 1;
   }
@@ -2608,13 +2608,13 @@ async function mapWithFranklinAndAcmg(
     classificationEn = 'Likely benign';
   }
 
-  const codesStr = criteria.length > 0 ? criteria.map((c) => c.code).join(', ') : 'Sin criterios ACMG disparados';
+  const codesStr = criteria.length > 0 ? criteria.map((c) => c.code).join(', ') : 'No ACMG criteria triggered';
   const coordsText = genomicKey ? ` [${genomicKey}]` : '';
   const summaryText = vep
-    ? `Motor ACMG orientativo: ${classification} (${codesStr})${coordsText}. Consecuencia: ${consequence}. ${
+    ? `ACMG Engine: ${classificationEn} (${codesStr})${coordsText}. Consequence: ${consequence}. ${
         criteria.map((c) => `${c.code}: ${c.evidence}`).join(' ')
       }`
-    : `No localizada en ClinVar ni resuelta en Ensembl VEP para ${transcript || gene}:${normalizedHgvs}. Verificar coordenadas y tránscrito en Franklin.`;
+    : `Not found in ClinVar or resolved in Ensembl VEP for ${transcript || gene}:${normalizedHgvs}. Verify coordinates and transcript in Franklin.`;
 
   const sourceMethod: FranklinAcmgResult['sourceMethod'] = isNearIntronic
     ? 'Motor ACMG orientativo (+ SpliceAI)'
@@ -2878,7 +2878,7 @@ interface RefNucleotideTranscriptResolution {
 }
 
 // Hierarchical transcript resolver for 2-column mode (Gene + HGVS.c):
-// Evaluates transcripts strictly in clinical hierarchy (MANE Select -> MANE Plus Clinical -> Canónico -> No canónicos ->
+// Evaluates transcripts strictly in clinical hierarchy (MANE Select -> MANE Plus Clinical -> Canonical -> Non-canonical ->
 // retrospective prior MANE Select / NCBI RefSeq) verifying ONLY that the reference nucleotide matches at the indicated c. position
 // (and exon boundary + reference nucleotide for intronic c.XXXX±P).
 async function resolveTranscriptByRefNucleotide(
@@ -2892,7 +2892,7 @@ async function resolveTranscriptByRefNucleotide(
   const intronicAnchor = parseIntronicAnchor(normalizedHgvs);
   const codingAnchor = intronicAnchor ? null : parseCodingRefAnchor(normalizedHgvs);
   const hadTransientError = Boolean(
-    catalog.failedReason && /saturado|red|servicio/i.test(catalog.failedReason)
+    catalog.failedReason && /saturated|rate|network|service|timeout|saturado|red|servicio/i.test(catalog.failedReason)
   );
 
   const discardedTranscripts: string[] = [];
@@ -2913,7 +2913,7 @@ async function resolveTranscriptByRefNucleotide(
   };
 
   // Order all coding transcript geometries strictly by clinical hierarchy:
-  // 1. MANE Select  2. MANE Plus Clinical  3. Canónico (Ensembl/RefSeq)  4. No canónicos (longest CDS first)
+  // 1. MANE Select  2. MANE Plus Clinical  3. Canonical (Ensembl/RefSeq)  4. Non-canonical (longest CDS first)
   const maneSelectBase = catalog.maneSelect ? parseTranscriptVersion(catalog.maneSelect).base : '';
   const manePlusBases = new Set(
     catalog.manePlusClinical.map((m) => parseTranscriptVersion(m).base)
@@ -2985,7 +2985,7 @@ async function resolveTranscriptByRefNucleotide(
         if (item.mappedNm) {
           addDiscarded(
             item.mappedNm,
-            `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`
+            `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`
           );
         }
         continue;
@@ -3000,7 +3000,7 @@ async function resolveTranscriptByRefNucleotide(
           if (nmForDiscard) {
             addDiscarded(
               nmForDiscard,
-              `c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}: ref esperada ${intronicAnchor.refAllele}, observada ${observedRef}`
+              `c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}: expected ref ${intronicAnchor.refAllele}, observed ${observedRef}`
             );
           }
           continue;
@@ -3010,16 +3010,16 @@ async function resolveTranscriptByRefNucleotide(
       const resolvedNm = item.mappedNm || (await ensureRefSeqNm(item.geom.enstId, catalog));
       if (!resolvedNm) continue;
 
-      const edgeLabel = intronicAnchor.sign === '+' ? 'final de exón' : 'inicio de exón';
+      const edgeLabel = intronicAnchor.sign === '+' ? 'exon end' : 'exon start';
       const refConfirmed =
         observedRef && intronicAnchor.refAllele && observedRef === intronicAnchor.refAllele;
       const note = refConfirmed
-        ? `Mapeo jerárquico (2 col.): c.${intronicAnchor.anchorPos} coincide con ${edgeLabel} (Exón ${bMatch.exonNumber}/${bMatch.totalExons}) y ref c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}=${observedRef} verificada en ${resolvedNm} (${item.source}).`
-        : `Mapeo jerárquico (2 col.): c.${intronicAnchor.anchorPos} coincide con ${edgeLabel} (Exón ${bMatch.exonNumber}/${bMatch.totalExons}) en ${resolvedNm} (${item.source}).`;
+        ? `Hierarchical mapping (2-col): c.${intronicAnchor.anchorPos} matches ${edgeLabel} (Exon ${bMatch.exonNumber}/${bMatch.totalExons}) and ref c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}=${observedRef} verified in ${resolvedNm} (${item.source}).`
+        : `Hierarchical mapping (2-col): c.${intronicAnchor.anchorPos} matches ${edgeLabel} (Exon ${bMatch.exonNumber}/${bMatch.totalExons}) in ${resolvedNm} (${item.source}).`;
       const maneWarning =
         item.tier < 4
-          ? `Sin tránscrito especificado: MANE Select no cumplió la verificación intrónica/ref; se resolvió jerárquicamente en ${item.source} (${resolvedNm}).`
-          : `Sin tránscrito especificado: verificación intrónica y de nucleótido ref confirmada en el último ${item.source} (${resolvedNm}).`;
+          ? `No transcript specified: MANE Select failed intronic/ref check; resolved hierarchically to ${item.source} (${resolvedNm}).`
+          : `No transcript specified: intronic boundary and ref nucleotide confirmed on latest ${item.source} (${resolvedNm}).`;
 
       return {
         resolvedTranscript: resolvedNm,
@@ -3063,7 +3063,7 @@ async function resolveTranscriptByRefNucleotide(
         if (item.mappedNm) {
           addDiscarded(
             item.mappedNm,
-            `c.${codingAnchor.endPos} supera CDS (${item.geom.cdsLength} pb)`
+            `c.${codingAnchor.endPos} exceeds CDS (${item.geom.cdsLength} bp)`
           );
         }
         continue;
@@ -3079,7 +3079,7 @@ async function resolveTranscriptByRefNucleotide(
             if (nmForDiscard) {
               addDiscarded(
                 nmForDiscard,
-                `c.${codingAnchor.startPos}: ref esperada ${codingAnchor.refAllele}, observada ${observedRef}`
+                `c.${codingAnchor.startPos}: expected ref ${codingAnchor.refAllele}, observed ${observedRef}`
               );
             }
             continue;
@@ -3092,11 +3092,11 @@ async function resolveTranscriptByRefNucleotide(
             codingAnchor.startPos === codingAnchor.endPos
               ? `c.${codingAnchor.startPos}`
               : `c.${codingAnchor.startPos}_${codingAnchor.endPos}`;
-          const note = `Mapeo jerárquico (2 col.): nucleótido de referencia ${posLabel}=${observedRef} verificado en ${resolvedNm} (${item.source}).`;
+          const note = `Hierarchical mapping (2-col): reference nucleotide ${posLabel}=${observedRef} verified in ${resolvedNm} (${item.source}).`;
           const maneWarning =
             item.tier < 4
-              ? `Sin tránscrito especificado: MANE Select no tenía ${codingAnchor.refAllele} en ${posLabel}; se seleccionó jerárquicamente ${item.source} (${resolvedNm}).`
-              : `Sin tránscrito especificado: nucleótido ref ${posLabel}=${observedRef} verificado en el último ${item.source} (${resolvedNm}).`;
+              ? `No transcript specified: MANE Select did not match ${codingAnchor.refAllele} at ${posLabel}; selected ${item.source} (${resolvedNm}) hierarchically.`
+              : `No transcript specified: ref nucleotide ${posLabel}=${observedRef} verified on latest ${item.source} (${resolvedNm}).`;
 
           return {
             resolvedTranscript: resolvedNm,
@@ -3117,11 +3117,11 @@ async function resolveTranscriptByRefNucleotide(
           strictTranscript: true,
         });
         if (vepCheck) {
-          const note = `Mapeo jerárquico (2 col.): referencia verificada vía Ensembl VEP en ${candidateNm} (${item.source}).`;
+          const note = `Hierarchical mapping (2-col): reference verified via Ensembl VEP in ${candidateNm} (${item.source}).`;
           const maneWarning =
             item.tier < 4
-              ? `Sin tránscrito especificado: MANE Select no coincidió en ref; se seleccionó jerárquicamente ${item.source} (${candidateNm}).`
-              : `Sin tránscrito especificado: nucleótido de referencia verificado en ${item.source} (${candidateNm}).`;
+              ? `No transcript specified: MANE Select did not match ref; selected ${item.source} (${candidateNm}) hierarchically.`
+              : `No transcript specified: reference nucleotide verified in ${item.source} (${candidateNm}).`;
           return {
             resolvedTranscript: candidateNm,
             transcriptSource: item.source,
@@ -3133,16 +3133,16 @@ async function resolveTranscriptByRefNucleotide(
             vepCoords: vepCheck,
           };
         }
-        addDiscarded(candidateNm, `ref incompatible en ${normalizedHgvs}`);
+        addDiscarded(candidateNm, `incompatible ref at ${normalizedHgvs}`);
       } else {
         // HGVS without explicit ref letter (e.g. c.5946del, c.100_101insA): position within CDS bounds
         const resolvedNm = item.mappedNm || (await ensureRefSeqNm(item.geom.enstId, catalog));
         if (!resolvedNm) continue;
-        const note = `Mapeo jerárquico (2 col.): posición c.${codingAnchor.startPos} dentro del CDS (${item.geom.cdsLength} pb) en ${resolvedNm} (${item.source}).`;
+        const note = `Hierarchical mapping (2-col): position c.${codingAnchor.startPos} within CDS (${item.geom.cdsLength} bp) in ${resolvedNm} (${item.source}).`;
         const maneWarning =
           item.tier < 4
-            ? `Sin tránscrito especificado: MANE Select no cubría c.${codingAnchor.endPos}; se seleccionó jerárquicamente ${item.source} (${resolvedNm}).`
-            : `Sin tránscrito especificado: aplicado el último ${item.source} (${resolvedNm}) con posición dentro de CDS.`;
+            ? `No transcript specified: MANE Select did not cover c.${codingAnchor.endPos}; selected ${item.source} (${resolvedNm}) hierarchically.`
+            : `No transcript specified: applied latest ${item.source} (${resolvedNm}) with position within CDS.`;
         return {
           resolvedTranscript: resolvedNm,
           transcriptSource: item.source,
@@ -3196,17 +3196,17 @@ async function resolveTranscriptByRefNucleotide(
         resolvedTranscript: cand.nm,
         transcriptSource: cand.source,
         proteinCheckStatus: 'matched',
-        proteinCheckNote: `Mapeo jerárquico (2 col.): nucleótido de referencia verificado en ${cand.nm} (${cand.source}).`,
+        proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in ${cand.nm} (${cand.source}).`,
         maneWarning:
           cand.source === 'MANE Select (Ensembl)'
-            ? `Sin tránscrito especificado: nucleótido de referencia verificado en ${cand.source} (${cand.nm}).`
-            : `Sin tránscrito especificado: resuelto jerárquicamente en ${cand.source} (${cand.nm}) tras verificar el nucleótido de referencia.`,
+            ? `No transcript specified: reference nucleotide verified in ${cand.source} (${cand.nm}).`
+            : `No transcript specified: resolved hierarchically to ${cand.source} (${cand.nm}) after verifying the reference nucleotide.`,
         discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
         hadTransientError,
         vepCoords: vep,
       };
     }
-    addDiscarded(cand.nm, `sin coincidencia de ref en ${normalizedHgvs}`);
+    addDiscarded(cand.nm, `no ref match at ${normalizedHgvs}`);
   }
 
   // Last-resort curated NCBI RefSeq transcripts not present in Ensembl geometries
@@ -3233,27 +3233,27 @@ async function resolveTranscriptByRefNucleotide(
         resolvedTranscript: nm,
         transcriptSource: source,
         proteinCheckStatus: 'matched',
-        proteinCheckNote: `Mapeo jerárquico (2 col.): nucleótido de referencia verificado en tránscrito NCBI RefSeq ${nm} (${source}).`,
-        maneWarning: `Sin tránscrito especificado: ningún tránscrito primario coincidió en nucleótido ref; se resolvió en ${nm} (${source}).`,
+        proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in NCBI RefSeq transcript ${nm} (${source}).`,
+        maneWarning: `No transcript specified: no primary transcript matched the ref nucleotide; resolved to ${nm} (${source}).`,
         discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
         hadTransientError,
         vepCoords: vep,
       };
     }
-    addDiscarded(nm, `ref incompatible en ${normalizedHgvs}`);
+    addDiscarded(nm, `incompatible ref at ${normalizedHgvs}`);
   }
 
   const refDesc = codingAnchor?.refAllele
-    ? `el nucleótido de referencia '${codingAnchor.refAllele}' en c.${codingAnchor.startPos}`
+    ? `reference nucleotide '${codingAnchor.refAllele}' at c.${codingAnchor.startPos}`
     : intronicAnchor?.refAllele
-      ? `borde exónico y nucleótido ref '${intronicAnchor.refAllele}' en c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}`
-      : `la posición de referencia de ${normalizedHgvs}`;
+      ? `exon boundary and ref nucleotide '${intronicAnchor.refAllele}' at c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}`
+      : `reference position of ${normalizedHgvs}`;
 
   return {
     resolvedTranscript: '',
     transcriptSource: 'No resuelto',
     proteinCheckStatus: 'not_matched',
-    proteinCheckNote: `Ningún tránscrito RefSeq de ${gene} presenta ${refDesc}${discardedTranscripts.length > 0 ? ` (${discardedTranscripts.length} tránscrito(s) descartados)` : ''}.`,
+    proteinCheckNote: `No RefSeq transcript for ${gene} matches ${refDesc}${discardedTranscripts.length > 0 ? ` (${discardedTranscripts.length} transcript(s) discarded)` : ''}.`,
     discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
     hadTransientError,
     vepCoords: null,
@@ -3292,7 +3292,7 @@ async function resolveTranscriptByProteinChange(
       failFastCode: 'AMBIGUOUS_TRANSCRIPT',
       discardedTranscripts: [],
       hadTransientError: false,
-      proteinCheckNote: 'Inconsistencia matemática entre codón y nucleótido (HGVSp vs HGVSc)',
+      proteinCheckNote: 'Mathematical inconsistency between codon and nucleotide (HGVSp vs HGVSc)',
       clinvarMatch: null,
       vepCoords: null,
     };
@@ -3300,7 +3300,7 @@ async function resolveTranscriptByProteinChange(
 
   const catalog = await getGeneTranscriptCatalog(gene);
   let hadTransientError = Boolean(
-    catalog.failedReason && /saturado|red|servicio/i.test(catalog.failedReason)
+    catalog.failedReason && /saturated|rate|network|service|timeout|saturado|red|servicio/i.test(catalog.failedReason)
   );
 
   // Batch-prefetch exact genomic reference nucleotide(s) at c.XXXX±P for ALL exon-boundary-matching coding transcripts in ONE HTTP call
@@ -3336,7 +3336,7 @@ async function resolveTranscriptByProteinChange(
         match: null,
         observedRef: '',
         refMatches: null,
-        failReason: `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`,
+        failReason: `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`,
       };
     }
     if (intronicAnchor.refAllele && catalog.chromosome) {
@@ -3350,7 +3350,7 @@ async function resolveTranscriptByProteinChange(
           refMatches: ok,
           failReason: ok
             ? undefined
-            : `c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}: ref esperada ${intronicAnchor.refAllele}, observada ${observedRef}`,
+            : `c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}: expected ref ${intronicAnchor.refAllele}, observed ${observedRef}`,
         };
       }
     }
@@ -3401,12 +3401,12 @@ async function resolveTranscriptByProteinChange(
     anchor: IntronicAnchor,
     observedRef?: string
   ): string => {
-    const edge = anchor.sign === '+' ? 'final de exón' : 'inicio de exón';
+    const edge = anchor.sign === '+' ? 'exon end' : 'exon start';
     const refTag =
       observedRef && anchor.refAllele && observedRef === anchor.refAllele
         ? ` · c.${anchor.anchorPos}${anchor.sign}${anchor.offset}=${observedRef}`
         : '';
-    return `Exón ${b.exonNumber}/${b.totalExons} (${edge}${refTag})`;
+    return `Exon ${b.exonNumber}/${b.totalExons} (${edge}${refTag})`;
   };
 
   const formatExonBoundaryNote = (
@@ -3416,10 +3416,10 @@ async function resolveTranscriptByProteinChange(
   ): string => {
     const edgeText =
       anchor.sign === '+'
-        ? `c.${anchor.anchorPos} coincide con el final del exón ${b.exonNumber}/${b.totalExons} (borde donador +${anchor.offset})`
-        : `c.${anchor.anchorPos} coincide con el inicio del exón ${b.exonNumber}/${b.totalExons} (borde aceptor -${anchor.offset})`;
+        ? `c.${anchor.anchorPos} matches the end of exon ${b.exonNumber}/${b.totalExons} (donor boundary +${anchor.offset})`
+        : `c.${anchor.anchorPos} matches the start of exon ${b.exonNumber}/${b.totalExons} (acceptor boundary -${anchor.offset})`;
     if (observedRef && anchor.refAllele && observedRef === anchor.refAllele) {
-      return `${edgeText} y en posición c.${anchor.anchorPos}${anchor.sign}${anchor.offset} el nucleótido de referencia es ${observedRef}`;
+      return `${edgeText} and the reference nucleotide at c.${anchor.anchorPos}${anchor.sign}${anchor.offset} is ${observedRef}`;
     }
     return edgeText;
   };
@@ -3548,7 +3548,7 @@ async function resolveTranscriptByProteinChange(
                     addDiscarded(
                       acc,
                       bCheck.failReason ||
-                        `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`
+                        `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`
                     );
                   }
                   continue;
@@ -3560,11 +3560,11 @@ async function resolveTranscriptByProteinChange(
                   transcript: acc,
                   protein: boundaryMatch
                     ? formatExonBoundaryBadge(boundaryMatch, intronicAnchor, bCheck.observedRef)
-                    : 'Posición intrónica (+/- · c. verificado)',
+                    : 'Intronic position (+/- · c. verified)',
                   score,
                   source,
                   customNote: boundaryMatch
-                    ? `Tránscrito ${acc} (${source}) verificado en ClinVar (sin verificar p.): ${formatExonBoundaryNote(boundaryMatch, intronicAnchor, bCheck.observedRef)}.`
+                    ? `Transcript ${acc} (${source}) verified in ClinVar (no p. check): ${formatExonBoundaryNote(boundaryMatch, intronicAnchor, bCheck.observedRef)}.`
                     : undefined,
                 });
               } else {
@@ -3573,7 +3573,7 @@ async function resolveTranscriptByProteinChange(
                   summary: rec,
                   transcript: acc,
                   protein: isClinvarNoProteinMatch
-                    ? titleProtein || 'Sin cambio proteico / splicing (p.0)'
+                    ? titleProtein || 'No protein change / splicing (p.0)'
                     : titleProtein,
                   score,
                   source,
@@ -3628,11 +3628,11 @@ async function resolveTranscriptByProteinChange(
 
           if (isIntronicOffsetMode) {
             proteinVerified = true;
-            matchedP = 'Posición intrónica (+/- · c. verificado)';
+            matchedP = 'Intronic position (+/- · c. verified)';
           } else if (expectNoProteinChange) {
             if (!cand.titleProtein || isNoProteinChangeNotation(cand.titleProtein)) {
               proteinVerified = true;
-              matchedP = 'Sin cambio proteico / splicing (p.0)';
+              matchedP = 'No protein change / splicing (p.0)';
             }
           } else if (isSubstitutionCodonConsistent(normalizedHgvs, inputProteinChange)) {
             // 1) Check ClinVar summary protein_change list (e.g. "M343I, M306I, M310I") or NP_ expressions in VCV XML
@@ -3679,7 +3679,7 @@ async function resolveTranscriptByProteinChange(
 
           if (proteinVerified) {
             const currentRefText = cand.titleTranscript
-              ? ` (actualizado en ClinVar a ${cand.titleTranscript}${cand.titleProtein ? ` ${cand.titleProtein}` : ''})`
+              ? ` (updated in ClinVar to ${cand.titleTranscript}${cand.titleProtein ? ` ${cand.titleProtein}` : ''})`
               : '';
             matchedHits.push({
               variationId: cand.variationId,
@@ -3689,8 +3689,8 @@ async function resolveTranscriptByProteinChange(
               score: bestHist.score,
               source: bestHist.source,
               customNote: expectNoProteinChange
-                ? `Tránscrito histórico ${bestHist.acc} (${bestHist.source}) confirmado en ClinVar sin cambio proteico directo${currentRefText}.`
-                : `Tránscrito histórico ${bestHist.acc} (${bestHist.source}) confirmado en ClinVar con ${matchedP}${currentRefText}.`,
+                ? `Historical transcript ${bestHist.acc} (${bestHist.source}) confirmed in ClinVar with no direct protein change${currentRefText}.`
+                : `Historical transcript ${bestHist.acc} (${bestHist.source}) confirmed in ClinVar with ${matchedP}${currentRefText}.`,
             });
             break;
           }
@@ -3716,8 +3716,8 @@ async function resolveTranscriptByProteinChange(
         proteinCheckNote:
           best.customNote ||
           (expectNoProteinChange
-            ? `Tránscrito ${best.transcript} (${best.source}) confirmado sin cambio proteico directo (variante de splicing/intrónica).`
-            : `Tránscrito ${best.transcript} (${best.source}) confirmado con cambio proteico ${best.protein}.`),
+            ? `Transcript ${best.transcript} (${best.source}) confirmed with no direct protein change (splicing/intronic variant).`
+            : `Transcript ${best.transcript} (${best.source}) confirmed with protein change ${best.protein}.`),
         clinvarMatch: { variationId: best.variationId, summary: best.summary },
         vepCoords: null,
       };
@@ -3777,7 +3777,7 @@ async function resolveTranscriptByProteinChange(
         addDiscarded(
           acc,
           bCheck.failReason ||
-            `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`
+            `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`
         );
         return;
       }
@@ -3956,7 +3956,7 @@ async function resolveTranscriptByProteinChange(
             addDiscarded(
               finalAcc,
               bCheck.failReason ||
-                `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`
+                `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`
             );
           }
           return null;
@@ -3969,8 +3969,8 @@ async function resolveTranscriptByProteinChange(
         ? verifiedBoundary && intronicAnchor
           ? formatExonBoundaryBadge(verifiedBoundary, intronicAnchor, observedRef)
           : isIntronicOffsetMode
-            ? 'Posición intrónica (+/- · c. verificado)'
-            : 'Sin cambio proteico / splicing (p.0)'
+            ? 'Intronic position (+/- · c. verified)'
+            : 'No protein change / splicing (p.0)'
         : normalizeProteinChange(matchingTc.hgvsp || inputProteinChange);
 
       const scored = scoreTranscriptCandidate(finalAcc || cand.acc, catalog);
@@ -3985,14 +3985,14 @@ async function resolveTranscriptByProteinChange(
         proteinCheckNote: expectNoProteinChange
           ? verifiedBoundary && intronicAnchor
             ? finalAcc
-              ? `Tránscrito ${finalAcc} (${scored.source}) verificado (sin verificar p.): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmado en secuencia genómica y Ensembl VEP).`
-              : `Posición intrónica verificada (sin verificar p.): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmado en Ensembl VEP).`
+              ? `Transcript ${finalAcc} (${scored.source}) verified (no p. check): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmed in genomic sequence and Ensembl VEP).`
+              : `Intronic position verified (no p. check): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmed in Ensembl VEP).`
             : finalAcc
-              ? `Tránscrito ${finalAcc} (${scored.source}) verificado vía Ensembl VEP sin cambio proteico directo (${matchingTc.consequence_terms?.[0] || 'splicing/intrónica'}).`
-              : `Variante sin cambio proteico directo verificada vía Ensembl VEP (${matchingTc.consequence_terms?.[0] || 'splicing/intrónica'}).`
+              ? `Transcript ${finalAcc} (${scored.source}) verified via Ensembl VEP with no direct protein change (${matchingTc.consequence_terms?.[0] || 'splicing/intronic'}).`
+              : `Variant with no direct protein change verified via Ensembl VEP (${matchingTc.consequence_terms?.[0] || 'splicing/intronic'}).`
           : finalAcc
-            ? `Tránscrito ${finalAcc} (${scored.source}) verificado vía Ensembl VEP con ${matchedP}.`
-            : `Cambio proteico ${matchedP} verificado vía Ensembl VEP (sin identificador NM_ asociado).`,
+            ? `Transcript ${finalAcc} (${scored.source}) verified via Ensembl VEP with ${matchedP}.`
+            : `Protein change ${matchedP} verified via Ensembl VEP (no associated NM_ identifier).`,
         clinvarMatch: null,
         vepCoords: vepObj,
       };
@@ -4040,7 +4040,7 @@ async function resolveTranscriptByProteinChange(
       transcriptSource: scored.source,
       matchedProteinChange: formatExonBoundaryBadge(cand.boundaryMatch, intronicAnchor, cand.observedRef),
       proteinCheckStatus: 'matched',
-      proteinCheckNote: `Tránscrito ${cleanAcc} (${scored.source}) verificado por consistencia intrónica directa (sin verificar p.): ${formatExonBoundaryNote(cand.boundaryMatch, intronicAnchor, cand.observedRef)}.`,
+      proteinCheckNote: `Transcript ${cleanAcc} (${scored.source}) verified by direct intronic consistency (no p. check): ${formatExonBoundaryNote(cand.boundaryMatch, intronicAnchor, cand.observedRef)}.`,
       clinvarMatch: null,
       vepCoords: null,
     };
@@ -4071,8 +4071,8 @@ async function resolveTranscriptByProteinChange(
       proteinCheckNote:
         deferredClinvarHit.customNote ||
         (expectNoProteinChange
-          ? `Tránscrito ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmado sin cambio proteico directo (variante de splicing/intrónica).`
-          : `Tránscrito ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmado con cambio proteico ${deferredClinvarHit.protein}.`),
+          ? `Transcript ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmed with no direct protein change (splicing/intronic variant).`
+          : `Transcript ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmed with protein change ${deferredClinvarHit.protein}.`),
       clinvarMatch: {
         variationId: deferredClinvarHit.variationId,
         summary: deferredClinvarHit.summary,
@@ -4197,7 +4197,7 @@ async function resolveTranscriptByProteinChange(
           addDiscarded(
             nm,
             bCheck.failReason ||
-              `c.${intronicAnchor.anchorPos} no es ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón`
+              `c.${intronicAnchor.anchorPos} is not an exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}`
           );
           continue;
         }
@@ -4227,7 +4227,7 @@ async function resolveTranscriptByProteinChange(
   // Stage 3: No transcript matched — never select a mismatched transcript
   const mismatchSubject =
     useExonBoundaryVerification && intronicAnchor
-      ? `consistencia intrónica de ${normalizedHgvs} (c.${intronicAnchor.anchorPos} como ${intronicAnchor.sign === '+' ? 'final' : 'inicio'} de exón${intronicAnchor.refAllele ? ` y nucleótido ref ${intronicAnchor.refAllele} en ${intronicAnchor.sign}${intronicAnchor.offset}` : ''})`
+      ? `intronic consistency of ${normalizedHgvs} (c.${intronicAnchor.anchorPos} as exon ${intronicAnchor.sign === '+' ? 'end' : 'start'}${intronicAnchor.refAllele ? ` and ref nucleotide ${intronicAnchor.refAllele} at ${intronicAnchor.sign}${intronicAnchor.offset}` : ''})`
       : inputProteinChange;
   const failFastCode: 'UNRESOLVED_TIMEOUT' | 'AMBIGUOUS_TRANSCRIPT' | undefined = hadTransientError
     ? 'UNRESOLVED_TIMEOUT'
@@ -4245,10 +4245,10 @@ async function resolveTranscriptByProteinChange(
     hadTransientError,
     proteinCheckNote:
       discardedTranscripts.length > 0
-        ? `${failFastPrefix}Ningún tránscrito coincide con ${mismatchSubject}. Tránscritos no coincidentes: ${discardedTranscripts.join(', ')}.`
+        ? `${failFastPrefix}No transcript matches ${mismatchSubject}. Non-matching transcripts: ${discardedTranscripts.join(', ')}.`
         : hadTransientError
-          ? `${failFastPrefix}No se pudo verificar completamente ${mismatchSubject} para ${gene} por saturación o tiempo de espera en Ensembl; reintenta esta variante.`
-          : `${failFastPrefix}Ningún tránscrito RefSeq (NM_) coincide con ${mismatchSubject} para ${gene}.`,
+          ? `${failFastPrefix}Could not fully verify ${mismatchSubject} for ${gene} due to Ensembl rate limiting or timeout; please retry this variant.`
+          : `${failFastPrefix}No RefSeq (NM_) transcript matches ${mismatchSubject} for ${gene}.`,
     clinvarMatch: null,
     vepCoords: null,
   };
@@ -4768,7 +4768,7 @@ export async function annotateVariant(params: {
         inputTranscript: '',
         resolvedTranscript: '',
         transcriptSource: 'No resuelto',
-        proteinCheckNote: `No se encontró el registro ClinVar Variation ID ${cleanId} en NCBI.`,
+        proteinCheckNote: `ClinVar Variation ID ${cleanId} record was not found in NCBI.`,
         foundInClinVar: false,
         category: 'not_found',
         verdictLabelEs: '',
@@ -4817,7 +4817,7 @@ export async function annotateVariant(params: {
     if (!parsedCoords) {
       return {
         cacheKey: `invalid|genomic|${coordLabel}`,
-        gene: params.chrom ? `chr${params.chrom.replace(/^chr/i, '')}` : 'Genómico',
+        gene: params.chrom ? `chr${params.chrom.replace(/^chr/i, '')}` : 'Genomic',
         inputHgvs: coordLabel,
         normalizedHgvs: '',
         isNearIntronic: false,
@@ -5085,7 +5085,7 @@ export async function annotateVariant(params: {
     proteinCheckNote = isThreePrimeUtrMode
       ? refRes.proteinCheckNote
         ? `3' UTR (3_PRIME_UTR): ${refRes.proteinCheckNote}`
-        : `3' UTR (3_PRIME_UTR): nucleótido de referencia verificado en ${refRes.resolvedTranscript || gene}.`
+        : `3' UTR (3_PRIME_UTR): reference nucleotide verified in ${refRes.resolvedTranscript || gene}.`
       : refRes.proteinCheckNote;
     maneWarning = refRes.maneWarning;
     discardedTranscripts = refRes.discardedTranscripts;
@@ -5135,10 +5135,10 @@ export async function annotateVariant(params: {
     if (mane.transcript) {
       resolvedTranscript = mane.transcript;
       transcriptSource = mane.source;
-      maneWarning = `Sin tránscrito especificado: se aplicó el último ${mane.source} (${mane.transcript}). Riesgo de discrepancia si el origen usó un tránscrito no canónico o una versión anterior.`;
+      maneWarning = `No transcript specified: applied latest ${mane.source} (${mane.transcript}). Risk of discrepancy if the source used a non-canonical transcript or an earlier version.`;
     } else {
       const reasonTxt = mane.failedReason ? ` (${mane.failedReason})` : '';
-      maneWarning = `Fallo o ausencia de MANE Select para ${gene}${reasonTxt}. La ejecución continuó buscando directamente por gen y HGVS.`;
+      maneWarning = `MANE Select unavailable or failed for ${gene}${reasonTxt}. Execution continued searching directly by gene and HGVS.`;
     }
   }
 
@@ -5192,7 +5192,7 @@ export async function annotateVariant(params: {
               vepCoordsBuild = 'GRCh38';
               resolvedTranscript = prevMane;
               transcriptSource = 'MANE Select (versión previa)';
-              maneWarning = `No coincidió con el último MANE Select; se resolvió retrospectivamente en versión previa (${prevMane}).`;
+              maneWarning = `Did not match the latest MANE Select; resolved retrospectively on previous version (${prevMane}).`;
               break;
             }
             const prevClinvar = await searchClinVarId(
@@ -5208,7 +5208,7 @@ export async function annotateVariant(params: {
               clinvarMatch = prevClinvar;
               resolvedTranscript = prevMane;
               transcriptSource = 'MANE Select (versión previa)';
-              maneWarning = `No coincidió con el último MANE Select; se resolvió retrospectivamente en versión previa (${prevMane}).`;
+              maneWarning = `Did not match the latest MANE Select; resolved retrospectively on previous version (${prevMane}).`;
               break;
             }
           }
@@ -5260,22 +5260,22 @@ export async function annotateVariant(params: {
 
     let conflictSummaryText: string | undefined;
     if (category === 'conflicting' && vcv.submissions.length > 0) {
-      let benignas = 0;
-      let probBenignas = 0;
+      let benignCount = 0;
+      let likelyBenignCount = 0;
       let vusCount = 0;
-      let probPatogenicas = 0;
-      let patogenicas = 0;
+      let likelyPathogenicCount = 0;
+      let pathogenicCount = 0;
 
       for (const s of vcv.submissions) {
         const subCat = classifyVerdictEn(s.verdict).category;
-        if (subCat === 'benign') benignas += 1;
-        else if (subCat === 'likely_benign') probBenignas += 1;
+        if (subCat === 'benign') benignCount += 1;
+        else if (subCat === 'likely_benign') likelyBenignCount += 1;
         else if (subCat === 'vus' && /uncertain|vus/i.test(s.verdict)) vusCount += 1;
-        else if (subCat === 'likely_pathogenic') probPatogenicas += 1;
-        else if (subCat === 'pathogenic') patogenicas += 1;
+        else if (subCat === 'likely_pathogenic') likelyPathogenicCount += 1;
+        else if (subCat === 'pathogenic') pathogenicCount += 1;
       }
 
-      conflictSummaryText = `Benignas: ${benignas} | Probablemente benignas: ${probBenignas} | VUS: ${vusCount} | Probablemente patogénicas: ${probPatogenicas} | Patogénicas: ${patogenicas}`;
+      conflictSummaryText = `Benign: ${benignCount} | Likely benign: ${likelyBenignCount} | VUS: ${vusCount} | Likely pathogenic: ${likelyPathogenicCount} | Pathogenic: ${pathogenicCount}`;
     }
 
     const result: VariantAnnotationResult = {
@@ -5473,7 +5473,7 @@ export async function annotateVariant(params: {
     reviewStrengthLabel:
       franklinResult.criteria.length > 0
         ? `ACMG: ${franklinResult.criteria.map((c) => c.code).join(', ')}`
-        : 'Sin criterios ACMG automáticos',
+        : 'No automated ACMG criteria',
     reviewStars: 0,
     sourceLabel: franklinResult.sourceMethod,
     sourceUrl: franklinResult.franklinUrl,

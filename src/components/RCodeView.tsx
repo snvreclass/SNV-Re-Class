@@ -40,9 +40,9 @@ export const RCodeView: React.FC = () => {
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
       <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">Código fuente en R (Shiny)</h2>
+          <h2 className="text-base font-semibold text-slate-900">R Source Code (Shiny)</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Implementación completa y autónoma en R con shiny, bslib, httr2, xml2, cachem, DT y openxlsx.
+            Standalone R implementation using shiny, bslib, httr2, xml2, cachem, DT, and openxlsx.
           </p>
         </div>
 
@@ -78,7 +78,7 @@ export const RCodeView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap shrink-0"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copiado' : 'Copiar código'}
+            {copied ? 'Copied' : 'Copy code'}
           </button>
 
           <button
@@ -87,14 +87,14 @@ export const RCodeView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#007A33] hover:bg-[#006128] rounded-md whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            Descargar {activeFile}
+            Download {activeFile}
           </button>
         </div>
       </div>
 
       <div className="p-4 bg-slate-950 text-slate-100 overflow-x-auto max-h-[68vh]">
         <pre className="font-mono text-xs leading-relaxed">
-          <code>{currentCode || 'Cargando script R...'}</code>
+          <code>{currentCode || 'Loading R script...'}</code>
         </pre>
       </div>
     </div>

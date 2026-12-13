@@ -18,7 +18,7 @@ const __dirname = path.dirname(__filename);
 const GENE_REGEX = /^[A-Za-z0-9\-_@.]{1,32}$/;
 const HGVS_REGEX = /^[A-Za-z0-9._:+\-*?>()=\u2212\u2013\u2014\s]{1,120}$/;
 const TRANSCRIPT_REGEX = /^[A-Za-z0-9._-]{0,40}$/;
-const PROTEIN_REGEX = /^[A-Za-z0-9._:+\-*?=()\s]{0,80}$/;
+const PROTEIN_REGEX = /^[A-Za-z0-9._:+\-*?=()/~,\u2212\u2013\u2014\s]{0,80}$/;
 const NCBI_API_KEY_REGEX = /^[A-Za-z0-9_-]{8,80}$/;
 
 const CHROM_REGEX = /^(?:chr)?(?:[1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/i;
@@ -98,7 +98,7 @@ async function startServer() {
         useNcbiApiKey && typeof rawHeaderKey === 'string' ? rawHeaderKey.trim() : '';
 
       if (transientNcbiApiKey && !NCBI_API_KEY_REGEX.test(transientNcbiApiKey)) {
-        res.status(400).json({ error: 'Formato de NCBI API Key inválido.' });
+        res.status(400).json({ error: 'Invalid NCBI API key format.' });
         return;
       }
 
@@ -110,41 +110,43 @@ async function startServer() {
 
       if (mode === '1col_clinvar') {
         if (!clinvarId || !CLINVAR_ID_REGEX.test(clinvarId)) {
-          res.status(400).json({ error: 'ClinVar ID inválido o vacío (usa Variation ID numérico o VCV...).' });
+          res.status(400).json({ error: 'Invalid or empty ClinVar ID (use a numeric Variation ID or VCV...).' });
           return;
         }
       } else if (mode === '4col_genomic') {
         if (!chrom || !CHROM_REGEX.test(chrom)) {
-          res.status(400).json({ error: 'Cromosoma inválido (usa 1-22, X, Y o MT).' });
+          res.status(400).json({ error: 'Invalid chromosome (use 1-22, X, Y, or MT).' });
           return;
         }
         if (!pos || !POS_REGEX.test(pos) || Number.parseInt(pos, 10) <= 0) {
-          res.status(400).json({ error: 'Posición genómica inválida (debe ser un entero positivo).' });
+          res.status(400).json({ error: 'Invalid genomic position (must be a positive integer).' });
           return;
         }
         if (!ref || !ALLELE_REGEX.test(ref) || !alt || !ALLELE_REGEX.test(alt)) {
-          res.status(400).json({ error: 'Alelos Ref/Alt inválidos (usa bases A/C/G/T).' });
+          res.status(400).json({ error: 'Invalid Ref/Alt alleles (use A/C/G/T bases).' });
           return;
         }
         if (ref.toUpperCase() === alt.toUpperCase()) {
-          res.status(400).json({ error: 'Los alelos Ref y Alt no pueden ser idénticos.' });
+          res.status(400).json({ error: 'Ref and Alt alleles cannot be identical.' });
           return;
         }
       } else {
         if (!gene || !GENE_REGEX.test(gene)) {
-          res.status(400).json({ error: 'Símbolo de gen HGNC inválido o vacío.' });
+          res.status(400).json({ error: 'Invalid or empty HGNC gene symbol.' });
           return;
         }
         if (!hgvs || !HGVS_REGEX.test(hgvs)) {
-          res.status(400).json({ error: 'Notación HGVS.c inválida o vacía.' });
+          res.status(400).json({ error: 'Invalid or empty HGVS.c notation.' });
           return;
         }
         if (transcript && !TRANSCRIPT_REGEX.test(transcript)) {
-          res.status(400).json({ error: 'Identificador de tránscrito inválido.' });
+          res.status(400).json({ error: 'Invalid transcript identifier.' });
           return;
         }
-        if (proteinChange && !PROTEIN_REGEX.test(proteinChange)) {
-          res.status(400).json({ error: 'Notación de cambio proteico HGVS.p inválida.' });
+        const isIntronicOrUtrHgvs =
+          /(?:^|[cn]\.)(?:\*?-?\d+[+~-]\d+|\*\d+|-\d+)/i.test(hgvs.replace(/\s+/g, ''));
+        if (proteinChange && !isIntronicOrUtrHgvs && !PROTEIN_REGEX.test(proteinChange)) {
+          res.status(400).json({ error: 'Invalid HGVS.p protein change notation.' });
           return;
         }
       }
@@ -172,7 +174,7 @@ async function startServer() {
 
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Error interno al consultar ClinVar/Franklin.';
+      const message = err instanceof Error ? err.message : 'Internal error while querying ClinVar/Franklin.';
       res.status(500).json({ error: message });
     }
   });
@@ -187,7 +189,7 @@ async function startServer() {
   app.delete('/api/cache/entry', (req, res) => {
     const key = typeof req.query.key === 'string' ? req.query.key : '';
     if (!key || key.length > 200) {
-      res.status(400).json({ error: 'Clave de caché inválida.' });
+      res.status(400).json({ error: 'Invalid cache key.' });
       return;
     }
     const cache = getScopedVariantCache(getRequestCacheScopeId(req));

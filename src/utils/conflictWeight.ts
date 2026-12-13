@@ -17,7 +17,7 @@ export interface ConflictWeightResult {
   netScore: number;
   /** Weighted mean on [-2, +2]: netScore / total */
   weightedMean: number;
-  /** > +0.5 => P/LP (rojo), < -0.5 => B/LB (verde), [-0.5, +0.5] => VUS (gris) */
+  /** > +0.5 => P/LP (red), < -0.5 => B/LB (green), [-0.5, +0.5] => VUS (gray) */
   tendency: ConflictTendency;
   tendencyLabelEs: 'P/LP' | 'B/LB' | 'VUS';
 }
@@ -73,9 +73,9 @@ function parseCountsFromFallbackText(text?: string): ConflictWeightCounts | null
  *   VUS = 0
  *
  * Weighted mean = netScore / total (in [-2, +2]):
- *   > +0.5  => 'pathogenic' (mayoritariamente P/LP -> rojo)
- *   < -0.5  => 'benign'     (mayoritariamente B/LB -> verde)
- *   else    => 'vus'        (ponderación en VUS    -> gris)
+ *   > +0.5  => 'pathogenic' (predominantly P/LP -> red)
+ *   < -0.5  => 'benign'     (predominantly B/LB -> green)
+ *   else    => 'vus'        (balanced toward VUS -> gray)
  */
 export function evaluateConflictingWeight(
   submissions?: ConflictingSubmission[],

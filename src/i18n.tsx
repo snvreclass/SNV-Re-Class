@@ -317,22 +317,24 @@ const REVIEW_STRENGTH_BY_STARS: Record<Language, Record<number, string>> = {
 
 export function localizeReviewStrength(result: VariantAnnotationResult, lang: Language): string {
   const raw = result.reviewStrengthLabel || '';
-  if (lang === 'es' || !raw) return raw;
+  if (!raw) return raw;
 
   if (result.category === 'franklin') {
-    if (/Sin criterios ACMG disparados/i.test(raw)) {
+    if (/Sin criterios ACMG disparados|Sin criterios ACMG automáticos|No automated ACMG criteria|No ACMG criteria triggered/i.test(raw)) {
       const noCriteria: Record<Language, string> = {
         en: 'No ACMG criteria triggered',
         de: 'Keine ACMG-Kriterien ausgelöst',
         fr: 'Aucun critère ACMG déclenché',
         it: 'Nessun criterio ACMG attivato',
-        es: raw,
+        es: 'Sin criterios ACMG automáticos',
         pt: 'Nenhum critério ACMG ativado',
       };
       return noCriteria[lang];
     }
+    if (lang === 'es') return raw;
     return raw.replace(/^Criterios:\s*/i, UI_TRANSLATIONS[lang].results.criteriaPrefix);
   }
+  if (lang === 'es') return raw;
 
   if (typeof result.reviewStars === 'number' && result.reviewStars in REVIEW_STRENGTH_BY_STARS[lang]) {
     return REVIEW_STRENGTH_BY_STARS[lang][result.reviewStars];
@@ -447,7 +449,7 @@ export function localizeBackendNote(note: string, lang: Language): string {
   };
 
   if (
-    /Inconsistencia matemática entre codón y nucleótido|1ª verificación de seguridad|FALLO_POSICION_CODON|3n-2|3\*n/i.test(
+    /Mathematical inconsistency between codon and nucleotide|Inconsistencia matemática entre codón y nucleótido|1ª verificación de seguridad|FALLO_POSICION_CODON|3n-2|3\*n/i.test(
       note
     )
   ) {
