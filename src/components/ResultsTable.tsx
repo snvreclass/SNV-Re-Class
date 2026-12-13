@@ -1044,16 +1044,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                               <span className="text-slate-700 font-medium">{rT.intronicPos}</span>
                             </>
                           )}
-                          {res?.validationState && (
+                          {res?.validationState === '3_PRIME_UTR' && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span
-                                className={`font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                                  res.validationState === '3_PRIME_UTR'
-                                    ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                                }`}
-                              >
+                              <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-sky-50 text-sky-800 border-sky-200">
                                 {res.validationState}
                               </span>
                             </>

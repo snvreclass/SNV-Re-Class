@@ -251,7 +251,7 @@ export async function exportResultsToExcel(
             ? `${transcriptOrigin} · ${t.results.matchesProtein(matchedP)}`
             : `${transcriptOrigin} · ${t.results.refVerified}`;
         }
-        if (result.validationState) {
+        if (result.validationState === '3_PRIME_UTR') {
           transcriptOrigin = `${transcriptOrigin} · ${result.validationState}`;
         }
 
