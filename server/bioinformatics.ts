@@ -36,8 +36,8 @@ async function mapWithConcurrency<T, R>(
 const NCBI_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
 const ENSEMBL_BASE = 'https://rest.ensembl.org';
 const ENSEMBL_GRCH37_BASE = 'https://grch37.rest.ensembl.org';
-const MYVARIANT_BASE = 'https://myvariant.info/v1';
 const FRANKLIN_WEB_BASE = 'https://franklin.genoox.com/clinical-db/variant/snp';
+const FRANKLIN_API_CLASSIFY_URL = 'https://franklin.genoox.com/api/classify';
 
 const USER_AGENT = 'SNVReClass/1.0 (Clinical Genomics Annotation Workbench)';
 
@@ -2358,408 +2358,342 @@ async function fetchClinVarVcvXml(
   }
 }
 
-interface GeneLofMechanismCacheEntry {
-  established: boolean;
-  pathogenicLofCount: number;
-  fetchedAt: number;
+interface FranklinApiSubRuleLeaf {
+  description?: string;
+  met?: boolean;
 }
 
-const geneLofMechanismCache = new Map<string, GeneLofMechanismCacheEntry>();
+interface FranklinApiSubRuleGroup {
+  description?: string;
+  rules?: FranklinApiSubRuleLeaf[];
+}
 
-// Verify via ClinVar whether Loss-of-Function (nonsense/frameshift/canonical splice) is an established
-// pathogenic mechanism for this gene (ClinGen SVI PVS1 prerequisite, Abou Tayoun et al. 2018).
-async function isEstablishedLofGene(
-  gene: string,
-  delayMs: number,
-  useNcbiApiKey: boolean,
-  requestApiKey?: string
-): Promise<{ established: boolean; pathogenicLofCount: number }> {
-  const cleanGene = gene.trim().toUpperCase();
-  if (!cleanGene) return { established: false, pathogenicLofCount: 0 };
+interface FranklinApiRule {
+  name?: string;
+  description?: string;
+  assessment?: string;
+  weight?: number;
+  acmg_influence?: string;
+  notes?: string[];
+  sub_rules?: FranklinApiSubRuleGroup[];
+}
 
-  const cached = geneLofMechanismCache.get(cleanGene);
-  if (cached && Date.now() - cached.fetchedAt < GENE_CATALOG_TTL_MS) {
-    return { established: cached.established, pathogenicLofCount: cached.pathogenicLofCount };
+interface FranklinClassifyApiResponse {
+  classification?: string;
+  score?: number;
+  bayes_score?: number;
+  transcript?: string;
+  c_dot?: string;
+  p_dot?: string;
+  gene?: string;
+  assembly_version?: string;
+  rules?: FranklinApiRule[];
+}
+
+function mapFranklinClassification(rawClassification: string): {
+  classification: string;
+  classificationEn: string;
+} {
+  const clean = (rawClassification || '').trim();
+  const key = clean.toLowerCase().replace(/[\s_-]+/g, '');
+  switch (key) {
+    case 'pathogenic':
+      return {
+        classification: 'Patogénica (Franklin)',
+        classificationEn: 'Pathogenic',
+      };
+    case 'likelypathogenic':
+    case 'suspectedpathogenic':
+      return {
+        classification: 'Probablemente patogénica (Franklin)',
+        classificationEn: 'Likely pathogenic',
+      };
+    case 'moderatepathogenicsupport':
+    case 'lowpathogenicsupport':
+    case 'vusleaningpathogenic':
+      return {
+        classification: 'Significado incierto (VUS — Tendencia patogénica)',
+        classificationEn: 'Uncertain significance (VUS — Leaning Pathogenic)',
+      };
+    case 'uncertain':
+    case 'uncertainsignificance':
+    case 'vus':
+      return {
+        classification: 'Significado incierto (VUS)',
+        classificationEn: 'Uncertain significance (VUS)',
+      };
+    case 'lowbenignsupport':
+    case 'moderatebenignsupport':
+    case 'vusleaningbenign':
+      return {
+        classification: 'Significado incierto (VUS — Tendencia benigna)',
+        classificationEn: 'Uncertain significance (VUS — Leaning Benign)',
+      };
+    case 'likelybenign':
+    case 'suspectedbenign':
+      return {
+        classification: 'Probablemente benigna (Franklin)',
+        classificationEn: 'Likely benign',
+      };
+    case 'benign':
+      return {
+        classification: 'Benigna (Franklin)',
+        classificationEn: 'Benign',
+      };
+    default:
+      return {
+        classification: clean ? `${clean} (Franklin)` : 'Sin clasificación en Franklin',
+        classificationEn: clean || 'Franklin classification unavailable',
+      };
   }
-
-  try {
-    const term = `"${cleanGene}"[gene] AND ("clinsig pathogenic"[Properties] OR "clinsig likely pathogenic"[Properties]) AND ("nonsense"[Molecular Consequence] OR "frameshift"[Molecular Consequence] OR "splice site"[Molecular Consequence])`;
-    const url = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=0&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
-    const resp = await throttledNcbiFetch(url, delayMs, useNcbiApiKey, requestApiKey);
-    if (!resp.ok) {
-      return { established: false, pathogenicLofCount: 0 };
-    }
-    const data = (await resp.json()) as { esearchresult?: { count?: string } };
-    const count = Number.parseInt(data?.esearchresult?.count ?? '0', 10);
-    const safeCount = Number.isFinite(count) && count > 0 ? count : 0;
-    const established = safeCount >= 2;
-    geneLofMechanismCache.set(cleanGene, {
-      established,
-      pathogenicLofCount: safeCount,
-      fetchedAt: Date.now(),
-    });
-    return { established, pathogenicLofCount: safeCount };
-  } catch {
-    // Conservative: never invent PVS1 if LoF mechanism could not be verified
-    return { established: false, pathogenicLofCount: 0 };
-  }
 }
 
-interface MyVariantEvidence {
-  gnomadAf: number | null;
-  revelScore: number | null;
-  caddPhred: number | null;
-  alphaMissense: number | null;
-  lookupOk: boolean;
-}
-
-async function fetchMyVariantEvidence(
-  vep: VepGenomicResolution | null,
-  gene: string,
-  normalizedHgvs: string,
-  genomeBuild: GenomeBuild
-): Promise<MyVariantEvidence> {
-  const empty: MyVariantEvidence = {
-    gnomadAf: null,
-    revelScore: null,
-    caddPhred: null,
-    alphaMissense: null,
-    lookupOk: false,
-  };
-
-  interface MyVariantHit {
-    _id?: string;
-    chrom?: string | number;
-    hg38?: { start?: number; end?: number };
-    hg19?: { start?: number; end?: number };
-    gnomad_exome?: { af?: { af?: number } };
-    gnomad_genome?: { af?: { af?: number } };
-    dbnsfp?: {
-      revel?: { score?: number | number[] };
-      alphamissense?: { score?: number | number[] };
+function parseFranklinInfluence(influence?: string): {
+  direction: AcmgCriterion['direction'];
+  strength: AcmgCriterion['strength'];
+  strengthSuffix: string;
+  noInfluence: boolean;
+} {
+  const inf = (influence || '').trim();
+  if (inf === 'MetNoInfluence' || inf === 'NoInfluence') {
+    return {
+      direction: 'Patogénico',
+      strength: 'Soporte',
+      strengthSuffix: '',
+      noInfluence: true,
     };
-    cadd?: { phred?: number };
   }
-
-  const assembly = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
-  const fields =
-    `chrom,${assembly}.start,${assembly}.end,gnomad_exome.af.af,gnomad_genome.af.af,dbnsfp.revel.score,dbnsfp.alphamissense.score,cadd.phred`;
-  let hit: MyVariantHit | undefined;
-  let lookupOk = false;
-
-  if (!vep) {
-    return { ...empty, lookupOk: false };
+  switch (inf) {
+    case 'PathogenicStandAlone':
+      return { direction: 'Patogénico', strength: 'Independiente', strengthSuffix: 'StandAlone', noInfluence: false };
+    case 'VeryStrongPathogenic':
+      return { direction: 'Patogénico', strength: 'Muy fuerte', strengthSuffix: 'VeryStrong', noInfluence: false };
+    case 'StrongPathogenic':
+      return { direction: 'Patogénico', strength: 'Fuerte', strengthSuffix: 'Strong', noInfluence: false };
+    case 'ModeratePathogenic':
+      return { direction: 'Patogénico', strength: 'Moderado', strengthSuffix: 'Moderate', noInfluence: false };
+    case 'SupportingPathogenic':
+      return { direction: 'Patogénico', strength: 'Soporte', strengthSuffix: 'Supporting', noInfluence: false };
+    case 'BenignStandAlone':
+      return { direction: 'Benigno', strength: 'Independiente', strengthSuffix: 'StandAlone', noInfluence: false };
+    case 'BenignVeryStrong':
+      return { direction: 'Benigno', strength: 'Muy fuerte', strengthSuffix: 'VeryStrong', noInfluence: false };
+    case 'StrongBenign':
+      return { direction: 'Benigno', strength: 'Fuerte', strengthSuffix: 'Strong', noInfluence: false };
+    case 'ModerateBenign':
+      return { direction: 'Benigno', strength: 'Moderado', strengthSuffix: 'Moderate', noInfluence: false };
+    case 'SupportingBenign':
+      return { direction: 'Benigno', strength: 'Soporte', strengthSuffix: 'Supporting', noInfluence: false };
+    default: {
+      const isBenign = /benign/i.test(inf);
+      const strength: AcmgCriterion['strength'] = /standalone/i.test(inf)
+        ? 'Independiente'
+        : /verystrong/i.test(inf)
+          ? 'Muy fuerte'
+          : /strong/i.test(inf)
+            ? 'Fuerte'
+            : /moderate/i.test(inf)
+              ? 'Moderado'
+              : 'Soporte';
+      const strengthSuffix = /standalone/i.test(inf)
+        ? 'StandAlone'
+        : /verystrong/i.test(inf)
+          ? 'VeryStrong'
+          : /strong/i.test(inf)
+            ? 'Strong'
+            : /moderate/i.test(inf)
+              ? 'Moderate'
+              : 'Supporting';
+      return { direction: isBenign ? 'Benigno' : 'Patogénico', strength, strengthSuffix, noInfluence: false };
+    }
   }
-
-  if (vep.ref !== '-' && vep.alt !== '-' && vep.ref.length === 1 && vep.alt.length === 1) {
-    const hgvsG = `chr${vep.chr}:g.${vep.pos}${vep.ref}>${vep.alt}`;
-    const directUrl = `${MYVARIANT_BASE}/variant/${encodeURIComponent(hgvsG)}?assembly=${assembly}&fields=${fields}`;
-    const directResp = await safeJsonFetchWithStatus<MyVariantHit>(directUrl, 8000);
-    if (directResp.data && typeof directResp.data === 'object') {
-      hit = directResp.data;
-      lookupOk = true;
-    } else if (directResp.status === 404) {
-      // Variant genuinely absent from MyVariant / gnomAD
-      lookupOk = true;
-    }
-  } else {
-    const query = `${gene} AND "${normalizedHgvs}"`;
-    const url = `${MYVARIANT_BASE}/query?q=${encodeURIComponent(query)}&assembly=${assembly}&size=5&fields=${fields}`;
-    const resp = await safeJsonFetchWithStatus<{ hits?: MyVariantHit[] }>(url, 8000);
-    if (!resp.transientError) {
-      lookupOk = true;
-    }
-    const targetChr = String(vep.chr).replace(/^chr/i, '').toUpperCase();
-    // Strictly verify genomic coordinate concordance so we NEVER borrow scores from another variant
-    hit = resp.data?.hits?.find((cand) => {
-      const candChr = String(cand.chrom ?? '').replace(/^chr/i, '').toUpperCase();
-      const candPos = assembly === 'hg19' ? cand.hg19?.start : cand.hg38?.start;
-      return candChr === targetChr && typeof candPos === 'number' && Math.abs(candPos - vep.pos) <= 2;
-    });
-  }
-
-  if (!hit) return { ...empty, lookupOk };
-
-  const exomeAf = hit.gnomad_exome?.af?.af;
-  const genomeAf = hit.gnomad_genome?.af?.af;
-  const afs = [exomeAf, genomeAf].filter((v): v is number => typeof v === 'number' && !Number.isNaN(v));
-  const gnomadAf = afs.length > 0 ? Math.max(...afs) : null;
-
-  const parseNum = (val: number | number[] | undefined): number | null => {
-    if (typeof val === 'number' && !Number.isNaN(val)) return val;
-    if (Array.isArray(val)) {
-      const nums = val.filter((v): v is number => typeof v === 'number' && !Number.isNaN(v));
-      return nums.length > 0 ? Math.max(...nums) : null;
-    }
-    return null;
-  };
-
-  return {
-    gnomadAf,
-    revelScore: parseNum(hit.dbnsfp?.revel?.score),
-    caddPhred: typeof hit.cadd?.phred === 'number' ? hit.cadd.phred : null,
-    alphaMissense: parseNum(hit.dbnsfp?.alphamissense?.score),
-    lookupOk,
-  };
 }
 
-// Build deterministic ACMG/AMP 2015 + ClinGen SVI classification from verified VEP + gnomAD + dbNSFP (+ SpliceAI for intronic) evidence
-async function mapWithFranklinAndAcmg(
+function getDefaultAcmgStrengthSuffix(ruleName: string): string {
+  const upper = ruleName.toUpperCase();
+  if (upper.startsWith('PVS')) return 'VeryStrong';
+  if (upper.startsWith('PS')) return 'Strong';
+  if (upper.startsWith('PM')) return 'Moderate';
+  if (upper.startsWith('PP')) return 'Supporting';
+  if (upper.startsWith('BA')) return 'StandAlone';
+  if (upper.startsWith('BS')) return 'Strong';
+  if (upper.startsWith('BP')) return 'Supporting';
+  return '';
+}
+
+function formatFranklinRuleCode(ruleName: string, strengthSuffix: string): string {
+  const cleanName = ruleName.trim();
+  const defaultSuffix = getDefaultAcmgStrengthSuffix(cleanName);
+  if (!strengthSuffix || !defaultSuffix || strengthSuffix === defaultSuffix) {
+    return cleanName;
+  }
+  return `${cleanName}_${strengthSuffix}`;
+}
+
+function extractFranklinRuleEvidence(rule: FranklinApiRule): string {
+  const parts: string[] = [];
+  if (rule.description && rule.description.trim()) {
+    parts.push(rule.description.trim());
+  }
+  if (Array.isArray(rule.sub_rules)) {
+    const metDetails: string[] = [];
+    for (const grp of rule.sub_rules) {
+      for (const leaf of grp.rules ?? []) {
+        if (leaf.met && leaf.description) {
+          const firstLine = leaf.description
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .slice(0, 2)
+            .join(' ');
+          if (firstLine) metDetails.push(firstLine);
+        }
+      }
+    }
+    if (metDetails.length > 0) {
+      const joined = metDetails.slice(0, 2).join(' · ');
+      parts.push(joined.length > 220 ? `${joined.slice(0, 217)}...` : joined);
+    }
+  }
+  return parts.join(' — ') || 'Met in Franklin ACMG evaluation.';
+}
+
+async function postFranklinClassify(payload: {
+  variant: {
+    chrom: string;
+    pos: number;
+    ref: string;
+    alt: string;
+    reference_version: 'hg19' | 'hg38';
+  };
+  transcript?: string;
+}): Promise<FranklinClassifyApiResponse | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch(FRANKLIN_API_CLASSIFY_URL, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://franklin.genoox.com',
+        Referer: 'https://franklin.genoox.com/',
+        'User-Agent': USER_AGENT,
+      },
+      body: JSON.stringify(payload),
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as FranklinClassifyApiResponse;
+    if (!data || typeof data !== 'object' || !data.classification) return null;
+    return data;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+// Query Franklin's own official ACMG weighted classification & triggered criteria directly.
+// NEVER computes a local/proprietary ACMG score or fallback weighting.
+async function fetchFranklinClassification(
   gene: string,
   transcript: string,
   normalizedHgvs: string,
-  isNearIntronic: boolean,
   vep: VepGenomicResolution | null,
-  genomeBuild: GenomeBuild,
-  delayMs = 450,
-  useNcbiApiKey = false,
-  requestApiKey?: string
+  genomeBuild: GenomeBuild
 ): Promise<FranklinAcmgResult> {
-  const buildSuffix = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
+  const buildSuffix: 'hg19' | 'hg38' = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
   const hasValidVcfAlleles = Boolean(
     vep && /^[ACGTN]+$/i.test(vep.ref) && /^[ACGTN]+$/i.test(vep.alt)
   );
+  const cleanChr = vep ? String(vep.chr).replace(/^chr/i, '') : '';
   const genomicKey =
-    vep && hasValidVcfAlleles ? `chr${vep.chr}-${vep.pos}-${vep.ref}-${vep.alt}-${buildSuffix}` : undefined;
+    vep && hasValidVcfAlleles
+      ? `chr${cleanChr}-${vep.pos}-${vep.ref}-${vep.alt}-${buildSuffix}`
+      : undefined;
   const franklinUrl = genomicKey
     ? `${FRANKLIN_WEB_BASE}/${encodeURIComponent(genomicKey)}`
     : `https://franklin.genoox.com/clinical-db/home`;
 
-  // Step 1: Gather real population & in-silico evidence (strictly coordinate-verified)
-  const mv = await fetchMyVariantEvidence(vep, gene, normalizedHgvs, genomeBuild);
-  const gnomadAf = mv.gnomadAf;
-  const spliceAiMax = isNearIntronic ? (vep?.spliceAiMax ?? null) : null;
-  const caddPhred = vep?.caddPhred ?? mv.caddPhred ?? null;
-  const revelScore = mv.revelScore;
-  const alphaMissenseScore = vep?.alphaMissense ?? mv.alphaMissense ?? null;
-  const consequence = vep?.consequence ?? (isNearIntronic ? 'intron_variant' : 'unknown');
+  let franklinData: FranklinClassifyApiResponse | null = null;
+  if (vep && hasValidVcfAlleles) {
+    const baseVariant = {
+      chrom: cleanChr,
+      pos: vep.pos,
+      ref: vep.ref.toUpperCase(),
+      alt: vep.alt.toUpperCase(),
+      reference_version: buildSuffix,
+    };
+
+    // Pass transcript when available, and retry without transcript if Franklin rejects the specific version
+    if (transcript && /^N[MR]_/i.test(transcript)) {
+      franklinData = await postFranklinClassify({
+        variant: baseVariant,
+        transcript,
+      });
+    }
+    if (!franklinData) {
+      franklinData = await postFranklinClassify({ variant: baseVariant });
+    }
+  }
+
+  if (!franklinData || !franklinData.classification) {
+    return {
+      available: false,
+      classification: 'Sin respuesta de Franklin',
+      classificationEn: 'Franklin classification unavailable',
+      franklinScore: null,
+      sourceMethod: 'Franklin API',
+      franklinUrl,
+      genomeBuild,
+      genomicKey,
+      consequence: vep?.consequence,
+      criteria: [],
+      summaryText: genomicKey
+        ? `Not found in ClinVar. Franklin API did not return a classification for ${genomicKey}. Open the direct Franklin link to verify manually.`
+        : `Not found in ClinVar and genomic coordinates could not be queried in Franklin for ${transcript || gene}:${normalizedHgvs}.`,
+    };
+  }
+
+  const mapped = mapFranklinClassification(franklinData.classification);
+  const franklinScore =
+    typeof franklinData.score === 'number' && Number.isFinite(franklinData.score)
+      ? franklinData.score
+      : null;
 
   const criteria: AcmgCriterion[] = [];
-  let points = 0; // Tavtigian et al. (2020) Bayesian ACMG point scale: PVS=8, PS=4, PM=2, PP=1, BP=-1, BS=-4, BA=-8
-
-  // 1. PVS1: Null variant (nonsense, frameshift, canonical ±1/±2 splice site) — ClinGen SVI (Abou Tayoun et al. 2018):
-  // - Initiation codon (start_lost) variants NEVER receive PVS1 Very Strong automatically.
-  // - Duplications/insertions at ±2 that preserve the canonical GT/AG dinucleotide (Walker et al. 2023) do NOT qualify.
-  // - LoF must be an established pathogenic mechanism for the gene (verified via ClinVar P/LP LoF variants).
-  // - Truncating variants in the last exon or final 10% of CDS (NMD-escape) are downgraded to PVS1_Moderate (+2).
-  const isPreservedCanonicalSpliceDupOrIns =
-    /(?:[+-]2(?:dup|ins)|[+-]2_[+-]3ins|-3_-2ins)/i.test(normalizedHgvs);
-  const isCanonicalSpliceOffset =
-    !isPreservedCanonicalSpliceDupOrIns && /[+-][12](?:[^\d]|$)/.test(normalizedHgvs);
-  const isStartLost = /\bstart_lost\b/i.test(consequence);
-  const isCandidateNullConsequence =
-    !isPreservedCanonicalSpliceDupOrIns &&
-    !isStartLost &&
-    (/stop_gained|frameshift_variant|splice_donor_variant|splice_acceptor_variant/.test(
-      consequence
-    ) ||
-      isCanonicalSpliceOffset);
-
-  let triggeredPvs1 = false;
-  if (isCandidateNullConsequence) {
-    const lofInfo = await isEstablishedLofGene(gene, delayMs, useNcbiApiKey, requestApiKey);
-    if (lofInfo.established) {
-      let escapesNmd = false;
-      if (!isCanonicalSpliceOffset && /stop_gained|frameshift_variant/.test(consequence)) {
-        const codingPosMatch = normalizedHgvs.match(/^c\.(\d+)/i);
-        const codingPos = codingPosMatch ? Number.parseInt(codingPosMatch[1], 10) : 0;
-        if (codingPos > 0) {
-          const catalog = await getGeneTranscriptCatalog(gene);
-          const targetBase = parseTranscriptVersion(transcript || vep?.transcriptUsed || '').base;
-          const mappedEnst = targetBase ? catalog.refseqToEnstBase[targetBase] : '';
-          const geom =
-            (mappedEnst ? catalog.geometryByEnstBase[mappedEnst] : undefined) ||
-            (catalog.maneSelect
-              ? catalog.geometryByEnstBase[catalog.refseqToEnstBase[parseTranscriptVersion(catalog.maneSelect).base] || '']
-              : undefined);
-          if (geom && geom.cdsLength > 0 && geom.boundaries.length > 0) {
-            const lastExon = geom.boundaries[geom.boundaries.length - 1];
-            const penultExon =
-              geom.boundaries.length >= 2 ? geom.boundaries[geom.boundaries.length - 2] : null;
-            const inLastExon = codingPos >= lastExon.cdsStart;
-            const inLast50BpPenult = Boolean(penultExon && codingPos >= Math.max(penultExon.cdsStart, penultExon.cdsEnd - 50));
-            const inFinal10Pct = codingPos / geom.cdsLength > 0.9;
-            escapesNmd = inLastExon || inLast50BpPenult || inFinal10Pct;
-          }
-        }
-      }
-
-      triggeredPvs1 = true;
-      if (escapesNmd) {
-        criteria.push({
-          code: 'PVS1_Moderate',
-          strength: 'Moderado',
-          direction: 'Patogénico',
-          evidence: `Predicted null variant (${consequence}) in a LoF-established gene (${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants), downgraded to Moderate due to predicted NMD escape (last exon / 3' end of CDS).`,
-        });
-        points += 2;
-      } else {
-        criteria.push({
-          code: 'PVS1',
-          strength: 'Muy fuerte',
-          direction: 'Patogénico',
-          evidence: isCanonicalSpliceOffset
-            ? `Canonical splice-site variant (±1/±2) detected at ${normalizedHgvs} (${consequence}) in a gene with established LoF mechanism (${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants).`
-            : `Predicted null variant (${consequence}) in transcript ${vep?.transcriptUsed || transcript || gene} (gene with ${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants).`,
-        });
-        points += 8;
-      }
-    }
-  }
-
-  // 2. Population frequency criteria (BA1, BS1, PM2_Supporting)
-  if (gnomadAf !== null && gnomadAf > 0.05) {
+  for (const rule of franklinData.rules ?? []) {
+    const assessment = (rule.assessment || '').toUpperCase();
+    if (assessment !== 'MET' || !rule.name) continue;
+    const inf = parseFranklinInfluence(rule.acmg_influence);
+    if (inf.noInfluence) continue;
     criteria.push({
-      code: 'BA1',
-      strength: 'Independiente',
-      direction: 'Benigno',
-      evidence: `Elevated gnomAD allele frequency (${(gnomadAf * 100).toFixed(2)}% > 5%).`,
+      code: formatFranklinRuleCode(rule.name, inf.strengthSuffix),
+      strength: inf.strength,
+      direction: inf.direction,
+      evidence: extractFranklinRuleEvidence(rule),
     });
-    points -= 8;
-  } else if (gnomadAf !== null && gnomadAf > 0.01) {
-    criteria.push({
-      code: 'BS1',
-      strength: 'Fuerte',
-      direction: 'Benigno',
-      evidence: `gnomAD allele frequency above clinical threshold (${(gnomadAf * 100).toFixed(3)}% > 1%).`,
-    });
-    points -= 4;
-  } else if (vep && mv.lookupOk && (gnomadAf === null || gnomadAf < 0.0001)) {
-    criteria.push({
-      code: 'PM2_Supporting',
-      strength: 'Soporte',
-      direction: 'Patogénico',
-      evidence:
-        gnomadAf === null
-          ? 'Absent from gnomAD population controls (exomes/genomes).'
-          : `Extremely rare in gnomAD (AF = ${gnomadAf.toExponential(2)} < 0.01%).`,
-    });
-    points += 1;
   }
 
-  // 3. In-silico / Splicing computational evidence (PP3 vs BP4)
-  // Restrict REVEL/AlphaMissense/CADD to missense variants so non-missense/start_lost variants never receive spurious PP3.
-  const isMissense = /missense_variant/i.test(consequence);
-  const pathogenicInSilicoReasons: string[] = [];
-  const benignInSilicoReasons: string[] = [];
-
-  if (isNearIntronic && spliceAiMax !== null) {
-    if (spliceAiMax >= 0.2) {
-      pathogenicInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (predicted splicing impact)`);
-    } else if (spliceAiMax < 0.1) {
-      benignInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (no predicted splicing impact)`);
-    }
-  }
-  if (isMissense && revelScore !== null) {
-    if (revelScore >= 0.644) pathogenicInSilicoReasons.push(`REVEL=${revelScore.toFixed(3)}`);
-    else if (revelScore <= 0.29) benignInSilicoReasons.push(`REVEL=${revelScore.toFixed(3)}`);
-  }
-  if (isMissense && alphaMissenseScore !== null) {
-    if (alphaMissenseScore >= 0.564) {
-      pathogenicInSilicoReasons.push(`AlphaMissense=${alphaMissenseScore.toFixed(3)}`);
-    } else if (alphaMissenseScore <= 0.34) {
-      benignInSilicoReasons.push(`AlphaMissense=${alphaMissenseScore.toFixed(3)}`);
-    }
-  }
-  // Use CADD only as a missense fallback when neither REVEL nor AlphaMissense provided a prediction
-  if (
-    isMissense &&
-    revelScore === null &&
-    alphaMissenseScore === null &&
-    caddPhred !== null
-  ) {
-    if (caddPhred >= 25) pathogenicInSilicoReasons.push(`CADD=${caddPhred.toFixed(1)}`);
-    else if (caddPhred < 15) benignInSilicoReasons.push(`CADD=${caddPhred.toFixed(1)}`);
-  }
-
-  if (pathogenicInSilicoReasons.length > 0 && benignInSilicoReasons.length === 0 && !triggeredPvs1) {
-    criteria.push({
-      code: 'PP3',
-      strength: 'Soporte',
-      direction: 'Patogénico',
-      evidence: `Deleterious computational prediction: ${pathogenicInSilicoReasons.join(', ')}.`,
-    });
-    points += 1;
-  } else if (benignInSilicoReasons.length > 0 && pathogenicInSilicoReasons.length === 0) {
-    criteria.push({
-      code: 'BP4',
-      strength: 'Soporte',
-      direction: 'Benigno',
-      evidence: `Benign computational prediction: ${benignInSilicoReasons.join(', ')}.`,
-    });
-    points -= 1;
-  }
-
-  // 4. BP7: Synonymous or deep intronic variant (outside splice donor/acceptor/region) with verified no splicing impact
-  const isSpliceSiteOrRegion =
-    /splice_donor|splice_acceptor|splice_region/i.test(consequence) ||
-    isCanonicalSpliceOffset ||
-    isPreservedCanonicalSpliceDupOrIns;
-  const isDeepIntronicBeyondSpliceWindow = (() => {
-    const m = normalizedHgvs.match(/([+-])(\d+)/);
-    if (!m) return false;
-    const dist = Number(m[2]);
-    return m[1] === '+' ? dist >= 7 : dist >= 21;
-  })();
-
-  if (
-    !isSpliceSiteOrRegion &&
-    pathogenicInSilicoReasons.length === 0 &&
-    ((consequence.includes('synonymous_variant') && (spliceAiMax === null || spliceAiMax < 0.1)) ||
-      (isNearIntronic && isDeepIntronicBeyondSpliceWindow && spliceAiMax !== null && spliceAiMax < 0.1))
-  ) {
-    criteria.push({
-      code: 'BP7',
-      strength: 'Soporte',
-      direction: 'Benigno',
-      evidence: `${consequence.includes('synonymous') ? 'Synonymous' : 'Deep intronic'} variant with no evidence of splicing alteration${spliceAiMax !== null ? ` (SpliceAI Δ=${spliceAiMax.toFixed(2)})` : ''}.`,
-    });
-    points -= 1;
-  }
-
-  // Compute ACMG 5-tier verdict via Tavtigian/Richards thresholds
-  let classification = 'Significado incierto (VUS)';
-  let classificationEn = 'Uncertain significance';
-
-  if (criteria.some((c) => c.code === 'BA1') || points <= -7) {
-    classification = 'Benigna (ACMG)';
-    classificationEn = 'Benign';
-  } else if (points >= 10) {
-    classification = 'Patogénica (ACMG)';
-    classificationEn = 'Pathogenic';
-  } else if (points >= 6) {
-    classification = 'Probablemente patogénica (ACMG)';
-    classificationEn = 'Likely pathogenic';
-  } else if (points <= -2) {
-    classification = 'Probablemente benigna (ACMG)';
-    classificationEn = 'Likely benign';
-  }
-
-  const codesStr = criteria.length > 0 ? criteria.map((c) => c.code).join(', ') : 'No ACMG criteria triggered';
-  const coordsText = genomicKey ? ` [${genomicKey}]` : '';
-  const summaryText = vep
-    ? `ACMG Engine: ${classificationEn} (${codesStr})${coordsText}. Consequence: ${consequence}. ${
-        criteria.map((c) => `${c.code}: ${c.evidence}`).join(' ')
-      }`
-    : `Not found in ClinVar or resolved in Ensembl VEP for ${transcript || gene}:${normalizedHgvs}. Verify coordinates and transcript in Franklin.`;
-
-  const sourceMethod: FranklinAcmgResult['sourceMethod'] = isNearIntronic
-    ? 'Motor ACMG orientativo (+ SpliceAI)'
-    : 'Motor ACMG orientativo';
+  const codesStr =
+    criteria.length > 0 ? criteria.map((c) => c.code).join(', ') : 'No ACMG criteria triggered';
+  const scorePart = franklinScore !== null ? ` [Score: ${franklinScore}]` : '';
+  const coordsPart = genomicKey ? ` [${genomicKey}]` : '';
+  const summaryText = `Franklin: ${mapped.classificationEn}${scorePart} (${codesStr})${coordsPart}.`;
 
   return {
-    classification,
-    classificationEn,
-    sourceMethod,
+    available: true,
+    classification: mapped.classification,
+    classificationEn: mapped.classificationEn,
+    franklinRawClassification: franklinData.classification,
+    franklinScore,
+    franklinTranscript: franklinData.transcript || undefined,
+    sourceMethod: 'Franklin API',
     franklinUrl,
     genomeBuild,
     genomicKey,
     consequence: vep?.consequence,
-    gnomadAf,
-    spliceAiMax: isNearIntronic ? spliceAiMax : null,
-    caddPhred,
-    revelScore,
-    alphaMissenseScore,
     criteria,
     summaryText,
   };
@@ -4966,7 +4900,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v20|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+    cacheKey = `v21|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -5107,7 +5041,7 @@ export async function annotateVariant(params: {
               ? 'INTRONIC_C_ONLY'
               : inputProteinChange || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v20|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v21|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
@@ -5448,13 +5382,10 @@ export async function annotateVariant(params: {
     return result;
   }
 
-  // Step 3: Not in ClinVar -> Only run Franklin/ACMG if Ensembl VEP validated real genomic coordinates
-  // in the user-selected genome assembly (GRCh37 or GRCh38).
-  // Enrich with real CADD & AlphaMissense (and SpliceAI strictly when isNearIntronic +/-) only for non-ClinVar variants.
+  // Step 3: Not in ClinVar -> Resolve real genomic coordinates via Ensembl VEP and query Franklin API directly.
+  // NEVER calculate a local/homemade ACMG weighting; import Franklin's own weighted classification and criteria.
   if (!vepAttempted && !vepCoords) {
     vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
-      includePredictors: true,
-      includeSpliceAi: isNearIntronic,
       genomeBuild,
       strictTranscript: params.mode === '2col_mane',
     });
@@ -5463,67 +5394,31 @@ export async function annotateVariant(params: {
     } else if (genomeBuild === 'GRCh37') {
       // Newer RefSeq isoforms (e.g. NM_001407...) may only exist on GRCh38 VEP
       vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
-        includePredictors: true,
-        includeSpliceAi: isNearIntronic,
         genomeBuild: 'GRCh38',
         strictTranscript: params.mode === '2col_mane',
       });
       if (vepCoords) vepCoordsBuild = 'GRCh38';
     }
-  } else if (
-    params.mode !== '4col_genomic' &&
-    vepCoords &&
-    (vepCoordsBuild !== genomeBuild ||
-      (vepCoords.caddPhred === null &&
-        vepCoords.alphaMissense === null &&
-        (!isNearIntronic || vepCoords.spliceAiMax === null)))
-  ) {
-    const enriched = await resolveWithEnsemblVep(
+  } else if (params.mode !== '4col_genomic' && vepCoords && vepCoordsBuild !== genomeBuild) {
+    const remapped = await resolveWithEnsemblVep(
       gene,
       resolvedTranscript || searchTranscript,
       normalizedHgvs,
       {
-        includePredictors: true,
-        includeSpliceAi: isNearIntronic,
         genomeBuild,
         strictTranscript: params.mode === '2col_mane',
       }
     );
-    if (enriched) {
+    if (remapped) {
       vepCoordsBuild = genomeBuild;
       vepCoords = {
         ...vepCoords,
-        chr: enriched.chr,
-        pos: enriched.pos,
-        ref: enriched.ref,
-        alt: enriched.alt,
-        consequence: enriched.consequence || vepCoords.consequence,
-        caddPhred: enriched.caddPhred,
-        alphaMissense: enriched.alphaMissense,
-        spliceAiMax: isNearIntronic ? enriched.spliceAiMax : null,
+        chr: remapped.chr,
+        pos: remapped.pos,
+        ref: remapped.ref,
+        alt: remapped.alt,
+        consequence: remapped.consequence || vepCoords.consequence,
       };
-    } else if (vepCoordsBuild === 'GRCh38' && vepCoords.caddPhred === null) {
-      // Enrich predictors on GRCh38 when GRCh37 lacks this RefSeq isoform
-      const enriched38 = await resolveWithEnsemblVep(
-        gene,
-        resolvedTranscript || searchTranscript,
-        normalizedHgvs,
-        {
-          includePredictors: true,
-          includeSpliceAi: isNearIntronic,
-          genomeBuild: 'GRCh38',
-          strictTranscript: params.mode === '2col_mane',
-        }
-      );
-      if (enriched38) {
-        vepCoords = {
-          ...vepCoords,
-          consequence: enriched38.consequence || vepCoords.consequence,
-          caddPhred: enriched38.caddPhred,
-          alphaMissense: enriched38.alphaMissense,
-          spliceAiMax: isNearIntronic ? enriched38.spliceAiMax : null,
-        };
-      }
     }
   }
 
@@ -5566,17 +5461,38 @@ export async function annotateVariant(params: {
     (await ensureRefSeqNm(resolvedTranscript || vepCoords.transcriptUsed)) ||
     '';
 
-  const franklinResult = await mapWithFranklinAndAcmg(
+  let franklinResult = await fetchFranklinClassification(
     gene,
     finalFranklinNm,
     normalizedHgvs,
-    isNearIntronic,
     vepCoords,
-    vepCoordsBuild,
-    delayMs,
-    useNcbiApiKey,
-    requestApiKey
+    vepCoordsBuild
   );
+
+  // If Franklin could not classify on GRCh37 (hg19), retry once with real GRCh38 (hg38) coordinates resolved via VEP
+  if (!franklinResult.available && vepCoordsBuild === 'GRCh37' && params.mode !== '4col_genomic') {
+    const vep38 = await resolveWithEnsemblVep(
+      gene,
+      finalFranklinNm || searchTranscript,
+      normalizedHgvs,
+      {
+        genomeBuild: 'GRCh38',
+        strictTranscript: params.mode === '2col_mane',
+      }
+    );
+    if (vep38) {
+      const retry38 = await fetchFranklinClassification(
+        gene,
+        finalFranklinNm,
+        normalizedHgvs,
+        vep38,
+        'GRCh38'
+      );
+      if (retry38.available) {
+        franklinResult = retry38;
+      }
+    }
+  }
 
   const result: VariantAnnotationResult = {
     cacheKey,
@@ -5586,7 +5502,7 @@ export async function annotateVariant(params: {
     isNearIntronic,
     inputTranscript,
     inputProteinChange: inputProteinChange || undefined,
-    resolvedTranscript: finalFranklinNm,
+    resolvedTranscript: finalFranklinNm || franklinResult.franklinTranscript || '',
     transcriptSource,
     matchedProteinChange,
     proteinCheckStatus,
@@ -5596,16 +5512,22 @@ export async function annotateVariant(params: {
     maneWarning,
     foundInClinVar: false,
     category: 'franklin',
-    verdictLabelEs: `No en ClinVar — ${franklinResult.classification}`,
-    verdictRawEn: `Not in ClinVar (${franklinResult.classificationEn})`,
+    verdictLabelEs: franklinResult.available
+      ? `No en ClinVar — ${franklinResult.classification}`
+      : 'No en ClinVar — Sin respuesta de Franklin',
+    verdictRawEn: franklinResult.available
+      ? `Not in ClinVar (${franklinResult.classificationEn})`
+      : 'Not in ClinVar (Franklin unavailable)',
     verdictDate: new Date().toISOString().slice(0, 10),
-    reviewStatusEn: franklinResult.sourceMethod,
+    reviewStatusEn: 'Franklin API',
     reviewStrengthLabel:
-      franklinResult.criteria.length > 0
-        ? `ACMG: ${franklinResult.criteria.map((c) => c.code).join(', ')}`
-        : 'No automated ACMG criteria',
+      franklinResult.available && franklinResult.franklinScore !== null && franklinResult.franklinScore !== undefined
+        ? `Franklin score: ${franklinResult.franklinScore}`
+        : franklinResult.available
+          ? 'Franklin'
+          : '',
     reviewStars: 0,
-    sourceLabel: franklinResult.sourceMethod,
+    sourceLabel: 'Franklin',
     sourceUrl: franklinResult.franklinUrl,
     franklinResult,
     fromCache: false,
@@ -5613,9 +5535,11 @@ export async function annotateVariant(params: {
     latencyMs: Date.now() - startMs,
   };
 
-  scopedCache.set(cacheKey, result);
+  if (franklinResult.available) {
+    scopedCache.set(cacheKey, result);
+  }
   console.info(
-    `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> ACMG/Franklin [${result.resolvedTranscript || '-'}] in ${result.latencyMs}ms`
+    `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> Franklin [${result.resolvedTranscript || '-'}] (${franklinResult.available ? franklinResult.classificationEn : 'unavailable'}) in ${result.latencyMs}ms`
   );
   return result;
 }

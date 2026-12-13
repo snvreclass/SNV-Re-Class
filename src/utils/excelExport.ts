@@ -64,9 +64,19 @@ function getVerdictExcelStyle(result?: VariantAnnotationResult): VerdictExcelSty
     return { fillArgb: 'FF2E7D32', fontArgb: 'FFFFFFFF' }; // Verde
   }
 
-  // For Franklin / ACMG classifications (variants not in ClinVar), match the underlying ACMG tier
+  // For Franklin classifications (variants not in ClinVar), match Franklin's weighted classification tier
   if (result.category === 'franklin') {
+    if (result.franklinResult && result.franklinResult.available === false) {
+      return null;
+    }
     const cls = (result.franklinResult?.classificationEn || result.verdictLabelEs || '').toLowerCase();
+    if (cls.includes('unavailable') || cls.includes('sin respuesta') || cls.includes('sin clasificación')) {
+      return null;
+    }
+    // Check VUS / Uncertain BEFORE pathogenic/benign so "VUS — Leaning Pathogenic/Benign" stays VUS gray
+    if (cls.includes('vus') || cls.includes('uncertain') || cls.includes('incierto')) {
+      return { fillArgb: 'FFD1D5DB', fontArgb: 'FF1F2937' }; // Gris (VUS)
+    }
     if (cls.includes('likely pathogenic') || cls.includes('probablemente patogénica')) {
       return { fillArgb: 'FFFECACA', fontArgb: 'FF991B1B' }; // Rojo claro (LP)
     }
@@ -115,6 +125,7 @@ export async function exportResultsToExcel(
     coreColumnNames.length >= expectedCore ? coreColumnNames.slice(0, expectedCore) : fallbackCore;
 
   // Conditional columns ("solo si procede")
+  const hasFranklin = pairs.some(({ result }) => result?.category === 'franklin');
   const hasConflictOrFranklin = pairs.some(
     ({ result }) => result?.category === 'conflicting' || result?.category === 'franklin'
   );
@@ -124,6 +135,7 @@ export async function exportResultsToExcel(
     ...baseCols,
     ...extraColumnNames,
     t.excel.colCurrentVerdict,
+    ...(hasFranklin ? [t.excel.colFranklinCriteria] : []),
     t.excel.colVerdictDate,
     t.excel.colReviewStrength,
     t.excel.colTranscriptResolved,
@@ -206,7 +218,7 @@ export async function exportResultsToExcel(
 
     if (isSkippedPlaceholder || input.isSkippedPlaceholder) {
       // Preserve row spacing 1-to-1 for blank or non-variant placeholder rows (e.g. 0 / 0 / 0) with empty annotation cells
-      rowValues.push('', '', '', '', '', '', '');
+      rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', '', '', '');
       if (hasConflictOrFranklin) rowValues.push('');
       if (hasVus) rowValues.push('');
     } else if (result) {
@@ -220,12 +232,12 @@ export async function exportResultsToExcel(
             : result.proteinCheckNote
               ? `${mismatchLabel} · ${localizeBackendNote(result.proteinCheckNote, lang)}`
               : mismatchLabel;
-        rowValues.push('', '', '', '', sanitizeExcelText(discardedText), '', '');
+        rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', sanitizeExcelText(discardedText), '', '');
         if (hasConflictOrFranklin) rowValues.push('');
         if (hasVus) rowValues.push('');
       } else if (result.category === 'not_found' && !result.verdictLabelEs) {
         // Invalid or unlocated HGNC/HGVS: include no clinical information
-        rowValues.push('', '', '', '', '', '', '');
+        rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', '', '', '');
         if (hasConflictOrFranklin) rowValues.push('');
         if (hasVus) rowValues.push('');
       } else {
@@ -248,8 +260,14 @@ export async function exportResultsToExcel(
             (result.clinvarAccession ? result.clinvarAccession.replace(/^VCV0*/i, '') : '')
           : '';
 
+        const franklinCriteriaCell =
+          result.category === 'franklin' && result.franklinResult && result.franklinResult.criteria.length > 0
+            ? result.franklinResult.criteria.map((c) => c.code).join(', ')
+            : '';
+
         rowValues.push(
           sanitizeExcelText(localizeVerdictLabel(result.category, result.verdictLabelEs, lang, result)),
+          ...(hasFranklin ? [sanitizeExcelText(franklinCriteriaCell)] : []),
           sanitizeExcelText(result.verdictDate),
           sanitizeExcelText(localizeReviewStrength(result, lang)),
           sanitizeExcelText(result.resolvedTranscript || ''),
@@ -275,6 +293,7 @@ export async function exportResultsToExcel(
     } else {
       rowValues.push(
         sanitizeExcelText(error ? `${t.excel.errorFallback}: ${error}` : t.excel.notAvailable),
+        ...(hasFranklin ? [''] : []),
         '',
         '',
         '',

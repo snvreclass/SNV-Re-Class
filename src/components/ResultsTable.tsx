@@ -242,7 +242,17 @@ function getExactCurrentTier(
     case 'conflicting':
       return result.category;
     case 'franklin': {
+      if (result.franklinResult && result.franklinResult.available === false) {
+        return null;
+      }
       const cls = (result.franklinResult?.classificationEn || result.verdictLabelEs || '').toLowerCase();
+      if (cls.includes('unavailable') || cls.includes('sin respuesta') || cls.includes('sin clasificación')) {
+        return null;
+      }
+      // Check VUS / Uncertain BEFORE pathogenic/benign so "VUS — Leaning Pathogenic/Benign" stays VUS
+      if (cls.includes('vus') || cls.includes('uncertain') || cls.includes('incierto')) {
+        return 'vus';
+      }
       if (cls.includes('likely pathogenic') || cls.includes('probablemente patogénica')) {
         return 'likely_pathogenic';
       }
@@ -689,7 +699,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const totalColSpan = 7 + extraColumnNames.length + (onDeleteRow ? 1 : 0);
+  const hasFranklinRows = stats.franklin > 0;
+  const totalColSpan = 7 + (hasFranklinRows ? 1 : 0) + extraColumnNames.length + (onDeleteRow ? 1 : 0);
 
   if (rows.length === 0) {
     return (
@@ -957,6 +968,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   </th>
                 ))}
                 <th className="py-2.5 px-3">{rT.colCurrentVerdict}</th>
+                {hasFranklinRows && (
+                  <th className="py-2.5 px-3">{rT.colFranklinCriteria}</th>
+                )}
                 <th className="py-2.5 px-3 whitespace-nowrap">{rT.colDate}</th>
                 <th className="py-2.5 px-3">{rT.colStrength}</th>
                 <th className="py-2.5 pl-3 pr-4">{rT.colSource}</th>
@@ -1194,10 +1208,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                 )}
                                 {res.category === 'franklin' && res.franklinResult && (
                                   <p className="text-[11px] text-teal-800 mt-1">
-                                    {res.franklinResult.criteria.length > 0
-                                      ? `${rT.criteriaPrefix}: ${res.franklinResult.criteria
-                                          .map((c) => c.code)
-                                          .join(', ')}`
+                                    {res.franklinResult.available &&
+                                    res.franklinResult.franklinScore !== null &&
+                                    res.franklinResult.franklinScore !== undefined
+                                      ? `Franklin score: ${res.franklinResult.franklinScore}`
                                       : rT.clickFranklinDetails}
                                   </p>
                                 )}
@@ -1207,6 +1221,32 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           )
                         )}
                       </td>
+
+                      {hasFranklinRows && (
+                        <td className="py-3 px-3 align-top max-w-[240px]">
+                          {row.status === 'done' &&
+                          res?.category === 'franklin' &&
+                          res.franklinResult &&
+                          res.franklinResult.criteria.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {res.franklinResult.criteria.map((c, idx) => (
+                                <span
+                                  key={`${c.code}_${idx}`}
+                                  className={`font-mono text-[11px] font-medium px-1.5 py-0.5 rounded border ${
+                                    c.direction === 'Patogénico'
+                                      ? 'bg-red-50 text-red-800 border-red-200'
+                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  }`}
+                                >
+                                  {c.code}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                      )}
 
                       <td className="py-3 px-3 align-top font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {res?.verdictDate ? res.verdictDate : <span className="text-slate-300">—</span>}
@@ -1401,37 +1441,19 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                       {res.franklinResult.genomicKey && (
                                         <span>{res.franklinResult.genomicKey}</span>
                                       )}
+                                      {res.franklinResult.franklinScore !== undefined &&
+                                        res.franklinResult.franklinScore !== null && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>Franklin score: {res.franklinResult.franklinScore}</span>
+                                          </>
+                                        )}
                                       {res.franklinResult.consequence && (
                                         <>
                                           <span aria-hidden="true">·</span>
                                           <span>{res.franklinResult.consequence}</span>
                                         </>
                                       )}
-                                      {res.franklinResult.gnomadAf !== undefined &&
-                                        res.franklinResult.gnomadAf !== null && (
-                                          <>
-                                            <span aria-hidden="true">·</span>
-                                            <span>
-                                              gnomAD AF: {res.franklinResult.gnomadAf.toExponential(2)}
-                                            </span>
-                                          </>
-                                        )}
-                                      {res.franklinResult.spliceAiMax !== undefined &&
-                                        res.franklinResult.spliceAiMax !== null && (
-                                          <>
-                                            <span aria-hidden="true">·</span>
-                                            <span>
-                                              SpliceAI Δ: {res.franklinResult.spliceAiMax.toFixed(2)}
-                                            </span>
-                                          </>
-                                        )}
-                                      {res.franklinResult.caddPhred !== undefined &&
-                                        res.franklinResult.caddPhred !== null && (
-                                          <>
-                                            <span aria-hidden="true">·</span>
-                                            <span>CADD: {res.franklinResult.caddPhred.toFixed(1)}</span>
-                                          </>
-                                        )}
                                     </div>
                                   </div>
 

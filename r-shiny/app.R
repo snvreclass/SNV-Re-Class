@@ -406,14 +406,56 @@ query_clinvar_vcv <- function(gene, hgvs_norm, transcript, delay_sec = 0.45) {
 }
 
 # ------------------------------------------------------------------------------
-# 5. FRANKLIN FALLBACK + ACMG ENGINE (Ensembl VEP + gnomAD)
+# 5. FRANKLIN API LOOKUP (NO LOCAL ACMG WEIGHTING)
 # ------------------------------------------------------------------------------
+map_franklin_label <- function(raw_cls) {
+  key <- gsub("[[:space:]_-]+", "", tolower(as.character(raw_cls %||% "")))
+  switch(
+    key,
+    "pathogenic" = "Pathogenic (Franklin)",
+    "likelypathogenic" = "Likely pathogenic (Franklin)",
+    "suspectedpathogenic" = "Likely pathogenic (Franklin)",
+    "moderatepathogenicsupport" = "Uncertain significance (VUS — Leaning Pathogenic)",
+    "lowpathogenicsupport" = "Uncertain significance (VUS — Leaning Pathogenic)",
+    "uncertain" = "Uncertain significance (VUS)",
+    "uncertainsignificance" = "Uncertain significance (VUS)",
+    "vus" = "Uncertain significance (VUS)",
+    "lowbenignsupport" = "Uncertain significance (VUS — Leaning Benign)",
+    "moderatebenignsupport" = "Uncertain significance (VUS — Leaning Benign)",
+    "likelybenign" = "Likely benign (Franklin)",
+    "suspectedbenign" = "Likely benign (Franklin)",
+    "benign" = "Benign (Franklin)",
+    if (nzchar(as.character(raw_cls %||% ""))) paste0(raw_cls, " (Franklin)") else "Franklin classification unavailable"
+  )
+}
+
+format_franklin_rule <- function(rule_name, influence) {
+  nm <- trimws(as.character(rule_name %||% ""))
+  inf <- trimws(as.character(influence %||% ""))
+  if (!nzchar(nm) || inf %in% c("MetNoInfluence", "NoInfluence")) return(NA_character_)
+  default_suffix <- if (startsWith(toupper(nm), "PVS")) "VeryStrong"
+    else if (startsWith(toupper(nm), "PS")) "Strong"
+    else if (startsWith(toupper(nm), "PM")) "Moderate"
+    else if (startsWith(toupper(nm), "PP")) "Supporting"
+    else if (startsWith(toupper(nm), "BA")) "StandAlone"
+    else if (startsWith(toupper(nm), "BS")) "Strong"
+    else if (startsWith(toupper(nm), "BP")) "Supporting"
+    else ""
+  actual_suffix <- if (grepl("StandAlone", inf, ignore.case = TRUE)) "StandAlone"
+    else if (grepl("VeryStrong", inf, ignore.case = TRUE)) "VeryStrong"
+    else if (grepl("Strong", inf, ignore.case = TRUE)) "Strong"
+    else if (grepl("Moderate", inf, ignore.case = TRUE)) "Moderate"
+    else if (grepl("Supporting", inf, ignore.case = TRUE)) "Supporting"
+    else ""
+  if (!nzchar(actual_suffix) || !nzchar(default_suffix) || identical(actual_suffix, default_suffix)) nm else paste0(nm, "_", actual_suffix)
+}
+
 map_franklin_acmg <- function(gene, hgvs_norm, transcript) {
   hgvs_query <- if (nzchar(transcript)) paste0(transcript, ":", hgvs_norm) else paste0(gene, ":", hgvs_norm)
   vep_url <- paste0(
     "https://rest.ensembl.org/vep/human/hgvs/",
     URLencode(hgvs_query, reserved = TRUE),
-    "?content-type=application/json&canonical=1&mane=1"
+    "?content-type=application/json&canonical=1&mane=1&vcf_string=1"
   )
   vep <- tryCatch(request(vep_url) |> req_timeout(8) |> req_perform() |> resp_body_json(), error = function(e) NULL)
   if (is.null(vep) || length(vep) == 0) {
@@ -422,8 +464,9 @@ map_franklin_acmg <- function(gene, hgvs_norm, transcript) {
       category = "franklin",
       verdict = "Not in ClinVar — Unresolved genomically",
       verdict_date = format(Sys.Date(), "%Y-%m-%d"),
-      review_strength = "No automated ACMG criteria",
-      source = "Franklin / Ensembl VEP",
+      review_strength = "",
+      franklin_criteria = "",
+      source = "Franklin",
       url = "https://franklin.genoox.com/clinical-db/home",
       extra_detail = sprintf("Not found in ClinVar or resolved in VEP for %s.", hgvs_query),
       submissions = list()
@@ -431,70 +474,85 @@ map_franklin_acmg <- function(gene, hgvs_norm, transcript) {
   }
 
   hit <- vep[[1]]
-  chr <- sub("^chr", "", as.character(hit$seq_region_name %||% ""))
-  pos <- hit$start %||% NA
-  alleles <- strsplit(hit$allele_string %||% "-/-", "/")[[1]]
-  ref <- alleles[1]; alt <- alleles[2]
+  vcf_str <- as.character(hit$vcf_string %||% "")
+  vcf_parts <- strsplit(vcf_str, "-")[[1]]
+  if (length(vcf_parts) == 4) {
+    chr <- sub("^chr", "", vcf_parts[1])
+    pos <- suppressWarnings(as.integer(vcf_parts[2]))
+    ref <- toupper(vcf_parts[3])
+    alt <- toupper(vcf_parts[4])
+  } else {
+    chr <- sub("^chr", "", as.character(hit$seq_region_name %||% ""))
+    pos <- suppressWarnings(as.integer(hit$start %||% NA))
+    alleles <- strsplit(hit$allele_string %||% "-/-", "/")[[1]]
+    ref <- toupper(alleles[1]); alt <- toupper(alleles[2])
+  }
   gkey <- sprintf("chr%s-%s-%s-%s-hg38", chr, pos, ref, alt)
   franklin_url <- paste0("https://franklin.genoox.com/clinical-db/variant/snp/", gkey)
 
-  consequence <- hit$most_severe_consequence %||% "unknown"
-  criteria <- c()
-  points <- 0
-
-  is_canonical_splice <- str_detect(hgvs_norm, "[+-][12]([^0-9]|$)")
-  # ClinGen SVI PVS1: do not automatically assign PVS1 Very Strong to start_lost variants
-  if (str_detect(consequence, "stop_gained|frameshift|splice_donor|splice_acceptor") || is_canonical_splice) {
-    criteria <- c(criteria, "PVS1")
-    points <- points + 8
+  call_franklin <- function(include_tx = TRUE) {
+    body <- list(variant = list(chrom = chr, pos = pos, ref = ref, alt = alt, reference_version = "hg38"))
+    if (include_tx && nzchar(transcript)) body$transcript <- transcript
+    tryCatch({
+      resp <- request("https://franklin.genoox.com/api/classify") |>
+        req_headers(
+          "Content-Type" = "application/json",
+          "Accept" = "application/json",
+          "Origin" = "https://franklin.genoox.com"
+        ) |>
+        req_user_agent("SNVReClassR/1.1") |>
+        req_body_json(body) |>
+        req_timeout(15) |>
+        req_error(is_error = function(r) FALSE) |>
+        req_perform()
+      if (resp_status(resp) != 200) return(NULL)
+      resp_body_json(resp)
+    }, error = function(e) NULL)
   }
 
-  mv_query <- if (nchar(ref) == 1 && nchar(alt) == 1) sprintf("chr%s:g.%s%s>%s", chr, pos, ref, alt) else paste(gene, hgvs_norm)
-  mv_url <- paste0(
-    "https://myvariant.info/v1/query?q=", URLencode(mv_query, reserved = TRUE),
-    "&assembly=hg38&size=1&fields=gnomad_exome.af.af,gnomad_genome.af.af,dbnsfp.revel.score,cadd.phred"
-  )
-  mv <- tryCatch(request(mv_url) |> req_timeout(8) |> req_perform() |> resp_body_json(), error = function(e) NULL)
-  gnomad_af <- NA_real_
-  if (!is.null(mv$hits) && length(mv$hits) > 0) {
-    h0 <- mv$hits[[1]]
-    afs <- na.omit(c(h0$gnomad_exome$af$af %||% NA_real_, h0$gnomad_genome$af$af %||% NA_real_))
-    if (length(afs) > 0) gnomad_af <- max(afs)
+  frk <- if (!is.na(pos) && grepl("^[ACGTN]+$", ref) && grepl("^[ACGTN]+$", alt)) {
+    res1 <- if (nzchar(transcript)) call_franklin(TRUE) else NULL
+    if (!is.null(res1) && !is.null(res1$classification)) res1 else call_franklin(FALSE)
+  } else NULL
+
+  if (is.null(frk) || is.null(frk$classification) || !nzchar(as.character(frk$classification))) {
+    return(list(
+      found = FALSE,
+      category = "franklin",
+      verdict = "Not in ClinVar — Franklin classification unavailable",
+      verdict_date = format(Sys.Date(), "%Y-%m-%d"),
+      review_strength = "",
+      franklin_criteria = "",
+      source = "Franklin",
+      url = franklin_url,
+      extra_detail = sprintf("Not found in ClinVar. Franklin API did not return a classification for %s. Link: %s", gkey, franklin_url),
+      submissions = list()
+    ))
   }
 
-  if (!is.na(gnomad_af) && gnomad_af > 0.05) {
-    criteria <- c(criteria, "BA1"); points <- points - 8
-  } else if (!is.na(gnomad_af) && gnomad_af > 0.01) {
-    criteria <- c(criteria, "BS1"); points <- points - 4
-  } else if (is.na(gnomad_af) || gnomad_af < 0.0001) {
-    criteria <- c(criteria, "PM2_Supporting"); points <- points + 1
+  frk_label <- map_franklin_label(frk$classification)
+  met_codes <- c()
+  for (rule in frk$rules %||% list()) {
+    if (identical(toupper(as.character(rule$assessment %||% "")), "MET")) {
+      code <- format_franklin_rule(rule$name, rule$acmg_influence)
+      if (!is.na(code)) met_codes <- c(met_codes, code)
+    }
   }
-
-  acmg_class <- if ("BA1" %in% criteria || points <= -7) {
-    "Benign (ACMG)"
-  } else if (points >= 10) {
-    "Pathogenic (ACMG)"
-  } else if (points >= 6) {
-    "Likely pathogenic (ACMG)"
-  } else if (points <= -2) {
-    "Likely benign (ACMG)"
-  } else {
-    "Uncertain significance (VUS)"
-  }
-
-  criteria_txt <- if (length(criteria) > 0) paste(criteria, collapse = ", ") else "No criteria triggered"
+  criteria_txt <- paste(met_codes, collapse = ", ")
+  score_txt <- if (!is.null(frk$score) && is.numeric(frk$score)) sprintf("Franklin score: %s", frk$score) else "Franklin"
   summary_txt <- sprintf(
-    "Franklin / ACMG: %s (%s) [%s]. Consequence: %s. Link: %s",
-    acmg_class, criteria_txt, gkey, consequence, franklin_url
+    "Franklin: %s [%s] (%s) [%s]. Link: %s",
+    frk_label, score_txt, if (nzchar(criteria_txt)) criteria_txt else "No criteria triggered", gkey, franklin_url
   )
 
   list(
     found = FALSE,
     category = "franklin",
-    verdict = paste0("Not in ClinVar — ", acmg_class),
+    verdict = paste0("Not in ClinVar — ", frk_label),
     verdict_date = format(Sys.Date(), "%Y-%m-%d"),
-    review_strength = paste0("ACMG: ", criteria_txt),
-    source = "Franklin / ACMG Engine (VEP + gnomAD)",
+    review_strength = score_txt,
+    franklin_criteria = criteria_txt,
+    source = "Franklin",
     url = franklin_url,
     extra_detail = summary_txt,
     submissions = list()
@@ -828,6 +886,7 @@ server <- function(input, output, session) {
         # Preserve ALL original columns (2/3 evaluated + any extra columns such as Previous_Verdict)
         base_cols <- as.list(df[i, , drop = FALSE])
         base_cols[["Current ClinVar Verdict"]] <- res$verdict
+        base_cols[["Franklin Criteria"]] <- res$franklin_criteria %||% ""
         base_cols[["Current ClinVar Verdict Date"]] <- res$verdict_date
         base_cols[["Current ClinVar Review Strength"]] <- res$review_strength
         base_cols[["Transcript & Version Used"]] <- ifelse(nzchar(res$used_transcript %||% ""), res$used_transcript, "Unresolved")
@@ -853,6 +912,9 @@ server <- function(input, output, session) {
 
     final_df <- bind_rows(Filter(Negate(is.null), out_rows))
     if (nrow(final_df) > 0) {
+      if ("Franklin Criteria" %in% names(final_df) && all(!nzchar(final_df[["Franklin Criteria"]]))) {
+        final_df[["Franklin Criteria"]] <- NULL
+      }
       if (all(!nzchar(final_df$Conditional_Detail))) {
         final_df$Conditional_Detail <- NULL
       } else {

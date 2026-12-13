@@ -226,6 +226,46 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
 export function localizeSingleTermVerdict(raw: string, lang: Language): string {
   const low = (raw || '').trim().toLowerCase();
   if (!low) return raw;
+  if (low.includes('unavailable') || low.includes('sin respuesta') || low.includes('sin clasificación')) {
+    const unavailable: Record<Language, string> = {
+      en: 'Franklin classification unavailable',
+      de: 'Franklin-Klassifikation nicht verfügbar',
+      fr: 'Classification Franklin indisponible',
+      it: 'Classificazione Franklin non disponibile',
+      es: 'Sin respuesta de Franklin',
+      pt: 'Classificação Franklin indisponível',
+    };
+    return unavailable[lang];
+  }
+  if (low.includes('conflict')) {
+    return VERDICT_BY_CATEGORY[lang].conflicting;
+  }
+  // Check VUS / Uncertain BEFORE pathogenic/benign so "VUS — Leaning Pathogenic/Benign" stays VUS
+  if (low.includes('uncertain') || low.includes('vus') || low.includes('incierto')) {
+    if (low.includes('leaning pathogenic') || low.includes('tendencia patog')) {
+      const lpVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Leaning Pathogenic)',
+        de: 'Unklare Signifikanz (VUS — Tendenz pathogen)',
+        fr: 'Signification incertaine (VUS — Tendance pathogène)',
+        it: 'Significato incerto (VUS — Tendenza patogenica)',
+        es: 'Significado incierto (VUS — Tendencia patogénica)',
+        pt: 'Significado incerto (VUS — Tendência patogénica)',
+      };
+      return lpVus[lang];
+    }
+    if (low.includes('leaning benign') || low.includes('tendencia benign')) {
+      const lbVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Leaning Benign)',
+        de: 'Unklare Signifikanz (VUS — Tendenz benigne)',
+        fr: 'Signification incertaine (VUS — Tendance bénigne)',
+        it: 'Significato incerto (VUS — Tendenza benigna)',
+        es: 'Significado incierto (VUS — Tendencia benigna)',
+        pt: 'Significado incerto (VUS — Tendência benigna)',
+      };
+      return lbVus[lang];
+    }
+    return VERDICT_BY_CATEGORY[lang].vus;
+  }
   if (low.includes('likely pathogenic') || low.includes('probablemente patog')) {
     return VERDICT_BY_CATEGORY[lang].likely_pathogenic;
   }
@@ -237,12 +277,6 @@ export function localizeSingleTermVerdict(raw: string, lang: Language): string {
   }
   if (low.includes('benign') || low.includes('benigna')) {
     return VERDICT_BY_CATEGORY[lang].benign;
-  }
-  if (low.includes('uncertain') || low.includes('vus') || low.includes('incierto')) {
-    return VERDICT_BY_CATEGORY[lang].vus;
-  }
-  if (low.includes('conflict')) {
-    return VERDICT_BY_CATEGORY[lang].conflicting;
   }
   return raw;
 }
@@ -256,6 +290,9 @@ export function localizeVerdictLabel(
   if (lang === 'es') return verdictLabelEs;
 
   if (category === 'franklin') {
+    if (result?.franklinResult && result.franklinResult.available === false) {
+      return localizeSingleTermVerdict('unavailable', lang);
+    }
     const clsRaw = result?.franklinResult?.classificationEn || verdictLabelEs || '';
     const localizedCls = clsRaw ? localizeSingleTermVerdict(clsRaw, lang) : '';
     return localizedCls ? `Franklin: ${localizedCls}` : VERDICT_BY_CATEGORY[lang].franklin;
@@ -387,10 +424,12 @@ export function localizeAcmgStrength(strength: string, lang: Language): string {
   if (lang === 'es') return strength;
   const table: Record<string, Record<Language, string>> = {
     'Muy Fuerte': { en: 'Very Strong', de: 'Sehr stark', fr: 'Très fort', it: 'Molto forte', es: 'Muy Fuerte', pt: 'Muito Forte' },
+    'Muy fuerte': { en: 'Very Strong', de: 'Sehr stark', fr: 'Très fort', it: 'Molto forte', es: 'Muy fuerte', pt: 'Muito Forte' },
     Fuerte: { en: 'Strong', de: 'Stark', fr: 'Fort', it: 'Forte', es: 'Fuerte', pt: 'Forte' },
     Moderado: { en: 'Moderate', de: 'Moderat', fr: 'Modéré', it: 'Moderato', es: 'Moderado', pt: 'Moderado' },
     Soporte: { en: 'Supporting', de: 'Unterstützend', fr: 'Support', it: 'Di supporto', es: 'Soporte', pt: 'Suporte' },
     'Stand-Alone': { en: 'Stand-Alone', de: 'Eigenständig', fr: 'Autonome', it: 'Autonomo', es: 'Stand-Alone', pt: 'Isolado' },
+    Independiente: { en: 'Stand-Alone', de: 'Eigenständig', fr: 'Autonome', it: 'Autonomo', es: 'Independiente', pt: 'Isolado' },
   };
   return table[strength]?.[lang] || strength;
 }

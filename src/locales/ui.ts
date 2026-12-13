@@ -67,6 +67,7 @@ export interface UiDictionary {
     colVariant: string;
     colTranscript: string;
     colCurrentVerdict: string;
+    colFranklinCriteria: string;
     colDate: string;
     colStrength: string;
     colSource: string;
@@ -186,6 +187,7 @@ export interface UiDictionary {
     colTranscriptResolved: string;
     colTranscriptOrigin: string;
     colCurrentVerdict: string;
+    colFranklinCriteria: string;
     colVerdictDate: string;
     colReviewStrength: string;
     colOfficialSource: string;
@@ -295,6 +297,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variant (Gene / HGVS)',
       colTranscript: 'Transcript & version',
       colCurrentVerdict: 'Current verdict',
+      colFranklinCriteria: 'Franklin criteria',
       colDate: 'Date',
       colStrength: 'Strength / Criteria',
       colSource: 'Source',
@@ -336,7 +339,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'ACMG Criterion',
       acmgColDirection: 'Direction',
       acmgColStrength: 'Strength',
-      acmgColEvidence: 'Computed evidence',
+      acmgColEvidence: 'Franklin evidence',
       noMatchingVariant: 'No variant matches the current filter.',
       modalTitle: (col) => `Assign ${col} classification labels`,
       modalSubtitle: (col) =>
@@ -419,6 +422,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Resolved_Transcript',
       colTranscriptOrigin: 'Transcript_Source',
       colCurrentVerdict: 'Current_Verdict',
+      colFranklinCriteria: 'Franklin_Criteria',
       colVerdictDate: 'Verdict_Date',
       colReviewStrength: 'Review_Strength_Criteria',
       colOfficialSource: 'Official_Source',
@@ -530,6 +534,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variante (Gen / HGVS)',
       colTranscript: 'Transkript & Version',
       colCurrentVerdict: 'Aktuelle Bewertung',
+      colFranklinCriteria: 'Franklin-Kriterien',
       colDate: 'Datum',
       colStrength: 'Evidenz / Kriterien',
       colSource: 'Quelle',
@@ -571,7 +576,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'ACMG-Kriterium',
       acmgColDirection: 'Richtung',
       acmgColStrength: 'Stärke',
-      acmgColEvidence: 'Berechnete Evidenz',
+      acmgColEvidence: 'Franklin-Evidenz',
       noMatchingVariant: 'Keine Variante entspricht dem aktuellen Filter.',
       modalTitle: (col) => `Klassen für ${col} zuweisen`,
       modalSubtitle: (col) =>
@@ -654,6 +659,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Aufgeloestes_Transkript',
       colTranscriptOrigin: 'Transkript_Quelle',
       colCurrentVerdict: 'Aktuelle_Bewertung',
+      colFranklinCriteria: 'Franklin_Kriterien',
       colVerdictDate: 'Bewertungsdatum',
       colReviewStrength: 'Pruefstatus_Kriterien',
       colOfficialSource: 'Offizielle_Quelle',
@@ -765,6 +771,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variant (Gène / HGVS)',
       colTranscript: 'Transcrit et version',
       colCurrentVerdict: 'Verdict actuel',
+      colFranklinCriteria: 'Critères Franklin',
       colDate: 'Date',
       colStrength: 'Force / Critères',
       colSource: 'Source',
@@ -806,7 +813,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'Critère ACMG',
       acmgColDirection: 'Direction',
       acmgColStrength: 'Force',
-      acmgColEvidence: 'Preuve calculée',
+      acmgColEvidence: 'Preuve Franklin',
       noMatchingVariant: 'Aucun variant ne correspond au filtre actuel.',
       modalTitle: (col) => `Définir les classes de ${col}`,
       modalSubtitle: (col) =>
@@ -889,6 +896,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Transcrit_Resolu',
       colTranscriptOrigin: 'Source_Transcrit',
       colCurrentVerdict: 'Verdict_Actuel',
+      colFranklinCriteria: 'Criteres_Franklin',
       colVerdictDate: 'Date_Verdict',
       colReviewStrength: 'Force_Revue_Criteres',
       colOfficialSource: 'Source_Officielle',
@@ -1000,6 +1008,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variante (Gene / HGVS)',
       colTranscript: 'Trascritto e versione',
       colCurrentVerdict: 'Verdetto attuale',
+      colFranklinCriteria: 'Criteri Franklin',
       colDate: 'Data',
       colStrength: 'Forza / Criteri',
       colSource: 'Fonte',
@@ -1041,7 +1050,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'Criterio ACMG',
       acmgColDirection: 'Direzione',
       acmgColStrength: 'Forza',
-      acmgColEvidence: 'Evidenza calcolata',
+      acmgColEvidence: 'Evidenza Franklin',
       noMatchingVariant: 'Nessuna variante corrisponde al filtro attuale.',
       modalTitle: (col) => `Assegna classi di ${col}`,
       modalSubtitle: (col) =>
@@ -1124,6 +1133,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Trascritto_Risolto',
       colTranscriptOrigin: 'Origine_Trascritto',
       colCurrentVerdict: 'Verdetto_Attuale',
+      colFranklinCriteria: 'Criteri_Franklin',
       colVerdictDate: 'Data_Verdetto',
       colReviewStrength: 'Forza_Revisione_Criteri',
       colOfficialSource: 'Fonte_Ufficiale',
@@ -1235,6 +1245,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variante (Gen / HGVS)',
       colTranscript: 'Tránscrito y versión',
       colCurrentVerdict: 'Veredicto actual',
+      colFranklinCriteria: 'Criterios Franklin',
       colDate: 'Fecha',
       colStrength: 'Fuerza / Criterios',
       colSource: 'Fuente',
@@ -1276,7 +1287,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'Criterio ACMG',
       acmgColDirection: 'Dirección',
       acmgColStrength: 'Fuerza',
-      acmgColEvidence: 'Evidencia calculada',
+      acmgColEvidence: 'Evidencia de Franklin',
       noMatchingVariant: 'Ninguna variante coincide con el filtro actual.',
       modalTitle: (col) => `Asignación de clases de ${col}`,
       modalSubtitle: (col) =>
@@ -1359,6 +1370,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Tránscrito_Resuelto',
       colTranscriptOrigin: 'Origen_Tránscrito',
       colCurrentVerdict: 'Veredicto_Actual',
+      colFranklinCriteria: 'Criterios_Franklin',
       colVerdictDate: 'Fecha_Veredicto',
       colReviewStrength: 'Fuerza_Revisión_Criterios',
       colOfficialSource: 'Fuente_Oficial',
@@ -1470,6 +1482,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colVariant: 'Variante (Gene / HGVS)',
       colTranscript: 'Transcrito e versão',
       colCurrentVerdict: 'Veredito atual',
+      colFranklinCriteria: 'Critérios Franklin',
       colDate: 'Data',
       colStrength: 'Força / Critérios',
       colSource: 'Fonte',
@@ -1511,7 +1524,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       acmgColCriterion: 'Critério ACMG',
       acmgColDirection: 'Direção',
       acmgColStrength: 'Força',
-      acmgColEvidence: 'Evidência calculada',
+      acmgColEvidence: 'Evidência Franklin',
       noMatchingVariant: 'Nenhuma variante corresponde ao filtro atual.',
       modalTitle: (col) => `Atribuir classes de ${col}`,
       modalSubtitle: (col) =>
@@ -1594,6 +1607,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colTranscriptResolved: 'Transcrito_Resolvido',
       colTranscriptOrigin: 'Origem_Transcrito',
       colCurrentVerdict: 'Veredito_Atual',
+      colFranklinCriteria: 'Criterios_Franklin',
       colVerdictDate: 'Data_Veredito',
       colReviewStrength: 'Forca_Revisao_Criterios',
       colOfficialSource: 'Fonte_Oficial',

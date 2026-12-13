@@ -78,12 +78,13 @@ export interface AcmgCriterion {
 }
 
 export interface FranklinAcmgResult {
+  available: boolean;
   classification: string;
   classificationEn: string;
-  sourceMethod:
-    | 'Franklin API'
-    | 'Motor ACMG orientativo'
-    | 'Motor ACMG orientativo (+ SpliceAI)';
+  franklinRawClassification?: string;
+  franklinScore?: number | null;
+  franklinTranscript?: string;
+  sourceMethod: 'Franklin API';
   franklinUrl: string;
   genomeBuild: GenomeBuild;
   genomicKey?: string;
