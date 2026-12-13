@@ -40,13 +40,10 @@ import {
 
 type ActiveView = 'annotator' | 'history' | 'cache';
 
-const HISTORY_STORAGE_KEY = 'clinvar_remapper_local_history_v1';
-const LEGACY_HISTORY_STORAGE_KEY = 'clinvarmapper_query_history_v1';
+const HISTORY_STORAGE_KEY = 'snv_reclass_local_history_v1';
 
 function loadSavedHistory(): QueryHistoryEntry[] {
   try {
-    // Clean any legacy key from earlier builds so previous dev runs don't reappear
-    localStorage.removeItem(LEGACY_HISTORY_STORAGE_KEY);
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);

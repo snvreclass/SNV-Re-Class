@@ -1,4 +1,4 @@
-# ClinVar Germline Re-Mapper (R Shiny)
+# SNV Re-Class (R Shiny)
 
 Local R Shiny application for clinical re-mapping of germline variants in **ClinVar (NCBI)** and **Franklin / ACMG**, featuring a local disk cache, NCBI rate-limit control, an editable variant table, and color-coded Excel (`.xlsx`) export.
 

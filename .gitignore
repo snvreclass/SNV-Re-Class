@@ -13,3 +13,5 @@ dist-ssr
 *.local
 .cache/
 .env
+public/assets/aistudio/
+r-shiny/snvreclass_local_cache/

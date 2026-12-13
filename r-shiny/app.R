@@ -1,5 +1,5 @@
 # ==============================================================================
-# app.R — ClinVar Germline Re-Mapper (R Shiny Application)
+# app.R — SNV Re-Class (R Shiny Application)
 # Clinical re-mapping of germline variants in ClinVar and Franklin (ACMG)
 # Features:
 #  1. Optimal mode: 3 columns (HGNC + HGVS.c + Transcript)
@@ -235,7 +235,7 @@ ncbi_get <- function(url, delay_sec = 0.45) {
   api_key <- Sys.getenv("NCBI_API_KEY", unset = "")
   full_url <- if (nzchar(api_key)) paste0(url, "&api_key=", URLencode(api_key, reserved = TRUE)) else url
   request(full_url) |>
-    req_user_agent("ClinVarMapperR/1.1") |>
+    req_user_agent("SNVReClassR/1.1") |>
     req_retry(max_tries = 3, backoff = ~ 1.5) |>
     req_timeout(15) |>
     req_perform()
@@ -443,7 +443,8 @@ map_franklin_acmg <- function(gene, hgvs_norm, transcript) {
   points <- 0
 
   is_canonical_splice <- str_detect(hgvs_norm, "[+-][12]([^0-9]|$)")
-  if (str_detect(consequence, "stop_gained|frameshift|splice_donor|splice_acceptor|start_lost") || is_canonical_splice) {
+  # ClinGen SVI PVS1: do not automatically assign PVS1 Very Strong to start_lost variants
+  if (str_detect(consequence, "stop_gained|frameshift|splice_donor|splice_acceptor") || is_canonical_splice) {
     criteria <- c(criteria, "PVS1")
     points <- points + 8
   }
@@ -513,7 +514,7 @@ initial_example <- tibble(
 # ------------------------------------------------------------------------------
 ui <- page_fluid(
   theme = bs_theme(version = 5, bootswatch = "flatly", primary = "#007A33"),
-  title = "ClinVar Germline Re-Mapper (R Shiny)",
+  title = "SNV Re-Class (R Shiny)",
   tags$head(tags$style(HTML("
     .tooltip-inner {
       background-color: #FEF9C3 !important;
@@ -539,8 +540,8 @@ ui <- page_fluid(
     class = "py-3 border-bottom mb-3 d-flex justify-content-between align-items-center flex-wrap gap-2",
     h4(
       class = "m-0 fw-bold",
-      span("ClinVar Germline ", style = "color: #007A33;"),
-      span("Re-Mapper", style = "color: #5B9A3C;"),
+      span("SNV ", style = "color: #007A33;"),
+      span("Re-Class", style = "color: #5B9A3C;"),
       span(" (R Shiny)", style = "color: #64748B; font-size: 0.85rem; font-weight: 500;")
     ),
     div(
@@ -878,7 +879,7 @@ server <- function(input, output, session) {
 
   output$btn_excel <- downloadHandler(
     filename = function() {
-      paste0("ClinVar_Germline_ReMapper_", format(Sys.Date(), "%Y%m%d"), ".xlsx")
+      paste0("SNV_ReClass_", format(Sys.Date(), "%Y%m%d"), ".xlsx")
     },
     content = function(file) {
       req(rv$results)

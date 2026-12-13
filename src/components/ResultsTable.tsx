@@ -1195,7 +1195,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                 {res.category === 'franklin' && res.franklinResult && (
                                   <p className="text-[11px] text-teal-800 mt-1">
                                     {res.franklinResult.criteria.length > 0
-                                      ? `${rT.criteriaPrefix}${res.franklinResult.criteria
+                                      ? `${rT.criteriaPrefix}: ${res.franklinResult.criteria
                                           .map((c) => c.code)
                                           .join(', ')}`
                                       : rT.clickFranklinDetails}

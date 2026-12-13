@@ -227,7 +227,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ClinVar Germline Re-Mapper listening on http://localhost:${PORT}`);
+    console.log(`SNV Re-Class listening on http://localhost:${PORT}`);
   });
 }
 

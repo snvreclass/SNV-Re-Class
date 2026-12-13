@@ -332,7 +332,7 @@ export function localizeReviewStrength(result: VariantAnnotationResult, lang: La
       return noCriteria[lang];
     }
     if (lang === 'es') return raw;
-    return raw.replace(/^Criterios:\s*/i, UI_TRANSLATIONS[lang].results.criteriaPrefix);
+    return raw.replace(/^Criterios:\s*/i, `${UI_TRANSLATIONS[lang].results.criteriaPrefix}: `);
   }
   if (lang === 'es') return raw;
 

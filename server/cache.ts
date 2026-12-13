@@ -29,7 +29,7 @@ const SCOPE_ID_REGEX = /^[a-f0-9]{32}$/;
 // so published builds never inherit workspace development cache files.
 const CACHE_ROOT_DIR =
   process.env.NODE_ENV === 'production'
-    ? path.resolve(os.tmpdir(), 'clinvar_germline_remapper_cache')
+    ? path.resolve(os.tmpdir(), 'snv_reclass_cache')
     : path.resolve(process.cwd(), '.cache');
 const SCOPES_DIR = path.resolve(CACHE_ROOT_DIR, 'scopes');
 

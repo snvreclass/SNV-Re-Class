@@ -39,7 +39,7 @@ const ENSEMBL_GRCH37_BASE = 'https://grch37.rest.ensembl.org';
 const MYVARIANT_BASE = 'https://myvariant.info/v1';
 const FRANKLIN_WEB_BASE = 'https://franklin.genoox.com/clinical-db/variant/snp';
 
-const USER_AGENT = 'ClinVarGermlineReMapper/1.0 (Clinical Genomics Annotation Workbench)';
+const USER_AGENT = 'SNVReClass/1.0 (Clinical Genomics Annotation Workbench)';
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -1049,7 +1049,7 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'User-Agent': 'ClinVarGermlineReMapper/1.0 (bioinformatics@clinvarmapper.local)',
+          'User-Agent': 'SNVReClass/1.0 (bioinformatics@snvreclass.local)',
         },
         body: JSON.stringify({ regions: batch }),
       });
@@ -1638,7 +1638,7 @@ async function populateNcbiRefseqsForGene(
   if (catalog.ncbiRefseqsLoaded) return;
   try {
     const term = `${catalog.gene}[Gene Name] AND Homo sapiens[Organism] AND srcdb_refseq[PROP] AND biomol_mrna[PROP]`;
-    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=nuccore&retmode=json&retmax=50&term=${encodeURIComponent(term)}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=nuccore&retmode=json&retmax=50&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const searchResp = await throttledNcbiFetch(searchUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (!searchResp.ok) return;
     const searchData = (await searchResp.json()) as { esearchresult?: { idlist?: string[] } };
@@ -1648,7 +1648,7 @@ async function populateNcbiRefseqsForGene(
       return;
     }
 
-    const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=nuccore&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+    const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=nuccore&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const summaryResp = await throttledNcbiFetch(summaryUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (!summaryResp.ok) return;
     const summaryData = (await summaryResp.json()) as {
@@ -2090,7 +2090,7 @@ async function searchClinVarId(
   const seenIds = new Set<string>();
 
   for (const term of queries) {
-    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=20&term=${encodeURIComponent(term)}&tool=ClinVarMapper&email=bioinformatics@clinvarmapper.local`;
+    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=20&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const searchResp = await throttledNcbiFetch(searchUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (!searchResp.ok) continue;
 
@@ -2101,7 +2101,7 @@ async function searchClinVarId(
     if (ids.length === 0) continue;
     ids.forEach((id) => seenIds.add(id));
 
-    const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=ClinVarMapper&email=bioinformatics@clinvarmapper.local`;
+    const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const summaryResp = await throttledNcbiFetch(summaryUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (!summaryResp.ok) continue;
 
@@ -2210,7 +2210,7 @@ async function fetchClinVarVcvXml(
   };
 
   try {
-    const url = `${NCBI_BASE}/efetch.fcgi?db=clinvar&rettype=vcv&is_variationid&id=${encodeURIComponent(variationId)}&tool=ClinVarMapper&email=bioinformatics@clinvarmapper.local`;
+    const url = `${NCBI_BASE}/efetch.fcgi?db=clinvar&rettype=vcv&is_variationid&id=${encodeURIComponent(variationId)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const resp = await throttledNcbiFetch(url, delayMs, useNcbiApiKey, requestApiKey);
     if (!resp.ok) return fallback;
 
@@ -2358,11 +2358,59 @@ async function fetchClinVarVcvXml(
   }
 }
 
+interface GeneLofMechanismCacheEntry {
+  established: boolean;
+  pathogenicLofCount: number;
+  fetchedAt: number;
+}
+
+const geneLofMechanismCache = new Map<string, GeneLofMechanismCacheEntry>();
+
+// Verify via ClinVar whether Loss-of-Function (nonsense/frameshift/canonical splice) is an established
+// pathogenic mechanism for this gene (ClinGen SVI PVS1 prerequisite, Abou Tayoun et al. 2018).
+async function isEstablishedLofGene(
+  gene: string,
+  delayMs: number,
+  useNcbiApiKey: boolean,
+  requestApiKey?: string
+): Promise<{ established: boolean; pathogenicLofCount: number }> {
+  const cleanGene = gene.trim().toUpperCase();
+  if (!cleanGene) return { established: false, pathogenicLofCount: 0 };
+
+  const cached = geneLofMechanismCache.get(cleanGene);
+  if (cached && Date.now() - cached.fetchedAt < GENE_CATALOG_TTL_MS) {
+    return { established: cached.established, pathogenicLofCount: cached.pathogenicLofCount };
+  }
+
+  try {
+    const term = `"${cleanGene}"[gene] AND ("clinsig pathogenic"[Properties] OR "clinsig likely pathogenic"[Properties]) AND ("nonsense"[Molecular Consequence] OR "frameshift"[Molecular Consequence] OR "splice site"[Molecular Consequence])`;
+    const url = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=0&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
+    const resp = await throttledNcbiFetch(url, delayMs, useNcbiApiKey, requestApiKey);
+    if (!resp.ok) {
+      return { established: false, pathogenicLofCount: 0 };
+    }
+    const data = (await resp.json()) as { esearchresult?: { count?: string } };
+    const count = Number.parseInt(data?.esearchresult?.count ?? '0', 10);
+    const safeCount = Number.isFinite(count) && count > 0 ? count : 0;
+    const established = safeCount >= 2;
+    geneLofMechanismCache.set(cleanGene, {
+      established,
+      pathogenicLofCount: safeCount,
+      fetchedAt: Date.now(),
+    });
+    return { established, pathogenicLofCount: safeCount };
+  } catch {
+    // Conservative: never invent PVS1 if LoF mechanism could not be verified
+    return { established: false, pathogenicLofCount: 0 };
+  }
+}
+
 interface MyVariantEvidence {
   gnomadAf: number | null;
   revelScore: number | null;
   caddPhred: number | null;
   alphaMissense: number | null;
+  lookupOk: boolean;
 }
 
 async function fetchMyVariantEvidence(
@@ -2376,9 +2424,14 @@ async function fetchMyVariantEvidence(
     revelScore: null,
     caddPhred: null,
     alphaMissense: null,
+    lookupOk: false,
   };
 
   interface MyVariantHit {
+    _id?: string;
+    chrom?: string | number;
+    hg38?: { start?: number; end?: number };
+    hg19?: { start?: number; end?: number };
     gnomad_exome?: { af?: { af?: number } };
     gnomad_genome?: { af?: { af?: number } };
     dbnsfp?: {
@@ -2390,24 +2443,42 @@ async function fetchMyVariantEvidence(
 
   const assembly = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
   const fields =
-    'gnomad_exome.af.af,gnomad_genome.af.af,dbnsfp.revel.score,dbnsfp.alphamissense.score,cadd.phred';
+    `chrom,${assembly}.start,${assembly}.end,gnomad_exome.af.af,gnomad_genome.af.af,dbnsfp.revel.score,dbnsfp.alphamissense.score,cadd.phred`;
   let hit: MyVariantHit | undefined;
+  let lookupOk = false;
 
-  if (vep && vep.ref !== '-' && vep.alt !== '-' && vep.ref.length === 1 && vep.alt.length === 1) {
+  if (!vep) {
+    return { ...empty, lookupOk: false };
+  }
+
+  if (vep.ref !== '-' && vep.alt !== '-' && vep.ref.length === 1 && vep.alt.length === 1) {
     const hgvsG = `chr${vep.chr}:g.${vep.pos}${vep.ref}>${vep.alt}`;
     const directUrl = `${MYVARIANT_BASE}/variant/${encodeURIComponent(hgvsG)}?assembly=${assembly}&fields=${fields}`;
-    const directResp = await safeJsonFetch<MyVariantHit>(directUrl, 8000);
-    if (directResp && typeof directResp === 'object') {
-      hit = directResp;
+    const directResp = await safeJsonFetchWithStatus<MyVariantHit>(directUrl, 8000);
+    if (directResp.data && typeof directResp.data === 'object') {
+      hit = directResp.data;
+      lookupOk = true;
+    } else if (directResp.status === 404) {
+      // Variant genuinely absent from MyVariant / gnomAD
+      lookupOk = true;
     }
   } else {
     const query = `${gene} AND "${normalizedHgvs}"`;
-    const url = `${MYVARIANT_BASE}/query?q=${encodeURIComponent(query)}&assembly=${assembly}&size=1&fields=${fields}`;
-    const resp = await safeJsonFetch<{ hits?: MyVariantHit[] }>(url, 8000);
-    hit = resp?.hits?.[0];
+    const url = `${MYVARIANT_BASE}/query?q=${encodeURIComponent(query)}&assembly=${assembly}&size=5&fields=${fields}`;
+    const resp = await safeJsonFetchWithStatus<{ hits?: MyVariantHit[] }>(url, 8000);
+    if (!resp.transientError) {
+      lookupOk = true;
+    }
+    const targetChr = String(vep.chr).replace(/^chr/i, '').toUpperCase();
+    // Strictly verify genomic coordinate concordance so we NEVER borrow scores from another variant
+    hit = resp.data?.hits?.find((cand) => {
+      const candChr = String(cand.chrom ?? '').replace(/^chr/i, '').toUpperCase();
+      const candPos = assembly === 'hg19' ? cand.hg19?.start : cand.hg38?.start;
+      return candChr === targetChr && typeof candPos === 'number' && Math.abs(candPos - vep.pos) <= 2;
+    });
   }
 
-  if (!hit) return empty;
+  if (!hit) return { ...empty, lookupOk };
 
   const exomeAf = hit.gnomad_exome?.af?.af;
   const genomeAf = hit.gnomad_genome?.af?.af;
@@ -2428,17 +2499,21 @@ async function fetchMyVariantEvidence(
     revelScore: parseNum(hit.dbnsfp?.revel?.score),
     caddPhred: typeof hit.cadd?.phred === 'number' ? hit.cadd.phred : null,
     alphaMissense: parseNum(hit.dbnsfp?.alphamissense?.score),
+    lookupOk,
   };
 }
 
-// Build deterministic ACMG/AMP 2015 classification from real VEP + gnomAD + dbNSFP (+ SpliceAI for intronic) evidence
+// Build deterministic ACMG/AMP 2015 + ClinGen SVI classification from verified VEP + gnomAD + dbNSFP (+ SpliceAI for intronic) evidence
 async function mapWithFranklinAndAcmg(
   gene: string,
   transcript: string,
   normalizedHgvs: string,
   isNearIntronic: boolean,
   vep: VepGenomicResolution | null,
-  genomeBuild: GenomeBuild
+  genomeBuild: GenomeBuild,
+  delayMs = 450,
+  useNcbiApiKey = false,
+  requestApiKey?: string
 ): Promise<FranklinAcmgResult> {
   const buildSuffix = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
   const hasValidVcfAlleles = Boolean(
@@ -2450,7 +2525,7 @@ async function mapWithFranklinAndAcmg(
     ? `${FRANKLIN_WEB_BASE}/${encodeURIComponent(genomicKey)}`
     : `https://franklin.genoox.com/clinical-db/home`;
 
-  // Step 1: Gather real population & in-silico evidence (MyVariant.info gnomAD + dbNSFP + Ensembl VEP CADD/AlphaMissense, and SpliceAI strictly for intronic +/- variants)
+  // Step 1: Gather real population & in-silico evidence (strictly coordinate-verified)
   const mv = await fetchMyVariantEvidence(vep, gene, normalizedHgvs, genomeBuild);
   const gnomadAf = mv.gnomadAf;
   const spliceAiMax = isNearIntronic ? (vep?.spliceAiMax ?? null) : null;
@@ -2462,30 +2537,74 @@ async function mapWithFranklinAndAcmg(
   const criteria: AcmgCriterion[] = [];
   let points = 0; // Tavtigian et al. (2020) Bayesian ACMG point scale: PVS=8, PS=4, PM=2, PP=1, BP=-1, BS=-4, BA=-8
 
-  // 1. PVS1: Null variant (nonsense, frameshift, canonical ±1/±2 splice site, initiation codon)
-  // ClinGen SVI / Walker et al. (2023): a duplication/insertion at +2 (e.g. c.8223+2dupT: GT->GTT)
-  // or -2 (e.g. c.100-2dupA: AG->AAG) preserves the canonical GT/AG dinucleotide and does NOT qualify for PVS1.
+  // 1. PVS1: Null variant (nonsense, frameshift, canonical ±1/±2 splice site) — ClinGen SVI (Abou Tayoun et al. 2018):
+  // - Initiation codon (start_lost) variants NEVER receive PVS1 Very Strong automatically.
+  // - Duplications/insertions at ±2 that preserve the canonical GT/AG dinucleotide (Walker et al. 2023) do NOT qualify.
+  // - LoF must be an established pathogenic mechanism for the gene (verified via ClinVar P/LP LoF variants).
+  // - Truncating variants in the last exon or final 10% of CDS (NMD-escape) are downgraded to PVS1_Moderate (+2).
   const isPreservedCanonicalSpliceDupOrIns =
     /(?:[+-]2(?:dup|ins)|[+-]2_[+-]3ins|-3_-2ins)/i.test(normalizedHgvs);
   const isCanonicalSpliceOffset =
     !isPreservedCanonicalSpliceDupOrIns && /[+-][12](?:[^\d]|$)/.test(normalizedHgvs);
-  const isNullConsequence =
+  const isStartLost = /\bstart_lost\b/i.test(consequence);
+  const isCandidateNullConsequence =
     !isPreservedCanonicalSpliceDupOrIns &&
-    (/stop_gained|frameshift_variant|splice_donor_variant|splice_acceptor_variant|start_lost/.test(
+    !isStartLost &&
+    (/stop_gained|frameshift_variant|splice_donor_variant|splice_acceptor_variant/.test(
       consequence
     ) ||
       isCanonicalSpliceOffset);
 
-  if (isNullConsequence) {
-    criteria.push({
-      code: 'PVS1',
-      strength: 'Muy fuerte',
-      direction: 'Patogénico',
-      evidence: isCanonicalSpliceOffset
-        ? `Canonical splice-site variant (±1/±2) detected at ${normalizedHgvs} (${consequence}).`
-        : `Predicted null variant (${consequence}) in transcript ${vep?.transcriptUsed || transcript || gene}.`,
-    });
-    points += 8;
+  let triggeredPvs1 = false;
+  if (isCandidateNullConsequence) {
+    const lofInfo = await isEstablishedLofGene(gene, delayMs, useNcbiApiKey, requestApiKey);
+    if (lofInfo.established) {
+      let escapesNmd = false;
+      if (!isCanonicalSpliceOffset && /stop_gained|frameshift_variant/.test(consequence)) {
+        const codingPosMatch = normalizedHgvs.match(/^c\.(\d+)/i);
+        const codingPos = codingPosMatch ? Number.parseInt(codingPosMatch[1], 10) : 0;
+        if (codingPos > 0) {
+          const catalog = await getGeneTranscriptCatalog(gene);
+          const targetBase = parseTranscriptVersion(transcript || vep?.transcriptUsed || '').base;
+          const mappedEnst = targetBase ? catalog.refseqToEnstBase[targetBase] : '';
+          const geom =
+            (mappedEnst ? catalog.geometryByEnstBase[mappedEnst] : undefined) ||
+            (catalog.maneSelect
+              ? catalog.geometryByEnstBase[catalog.refseqToEnstBase[parseTranscriptVersion(catalog.maneSelect).base] || '']
+              : undefined);
+          if (geom && geom.cdsLength > 0 && geom.boundaries.length > 0) {
+            const lastExon = geom.boundaries[geom.boundaries.length - 1];
+            const penultExon =
+              geom.boundaries.length >= 2 ? geom.boundaries[geom.boundaries.length - 2] : null;
+            const inLastExon = codingPos >= lastExon.cdsStart;
+            const inLast50BpPenult = Boolean(penultExon && codingPos >= Math.max(penultExon.cdsStart, penultExon.cdsEnd - 50));
+            const inFinal10Pct = codingPos / geom.cdsLength > 0.9;
+            escapesNmd = inLastExon || inLast50BpPenult || inFinal10Pct;
+          }
+        }
+      }
+
+      triggeredPvs1 = true;
+      if (escapesNmd) {
+        criteria.push({
+          code: 'PVS1_Moderate',
+          strength: 'Moderado',
+          direction: 'Patogénico',
+          evidence: `Predicted null variant (${consequence}) in a LoF-established gene (${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants), downgraded to Moderate due to predicted NMD escape (last exon / 3' end of CDS).`,
+        });
+        points += 2;
+      } else {
+        criteria.push({
+          code: 'PVS1',
+          strength: 'Muy fuerte',
+          direction: 'Patogénico',
+          evidence: isCanonicalSpliceOffset
+            ? `Canonical splice-site variant (±1/±2) detected at ${normalizedHgvs} (${consequence}) in a gene with established LoF mechanism (${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants).`
+            : `Predicted null variant (${consequence}) in transcript ${vep?.transcriptUsed || transcript || gene} (gene with ${lofInfo.pathogenicLofCount} ClinVar P/LP LoF variants).`,
+        });
+        points += 8;
+      }
+    }
   }
 
   // 2. Population frequency criteria (BA1, BS1, PM2_Supporting)
@@ -2505,20 +2624,22 @@ async function mapWithFranklinAndAcmg(
       evidence: `gnomAD allele frequency above clinical threshold (${(gnomadAf * 100).toFixed(3)}% > 1%).`,
     });
     points -= 4;
-  } else if (vep && (gnomadAf === null || gnomadAf < 0.0001)) {
+  } else if (vep && mv.lookupOk && (gnomadAf === null || gnomadAf < 0.0001)) {
     criteria.push({
       code: 'PM2_Supporting',
       strength: 'Soporte',
       direction: 'Patogénico',
       evidence:
         gnomadAf === null
-          ? 'Absent from gnomAD v4 population controls (exomes/genomes).'
+          ? 'Absent from gnomAD population controls (exomes/genomes).'
           : `Extremely rare in gnomAD (AF = ${gnomadAf.toExponential(2)} < 0.01%).`,
     });
     points += 1;
   }
 
   // 3. In-silico / Splicing computational evidence (PP3 vs BP4)
+  // Restrict REVEL/AlphaMissense/CADD to missense variants so non-missense/start_lost variants never receive spurious PP3.
+  const isMissense = /missense_variant/i.test(consequence);
   const pathogenicInSilicoReasons: string[] = [];
   const benignInSilicoReasons: string[] = [];
 
@@ -2529,23 +2650,29 @@ async function mapWithFranklinAndAcmg(
       benignInSilicoReasons.push(`SpliceAI Δ=${spliceAiMax.toFixed(2)} (no predicted splicing impact)`);
     }
   }
-  if (revelScore !== null) {
+  if (isMissense && revelScore !== null) {
     if (revelScore >= 0.644) pathogenicInSilicoReasons.push(`REVEL=${revelScore.toFixed(3)}`);
     else if (revelScore <= 0.29) benignInSilicoReasons.push(`REVEL=${revelScore.toFixed(3)}`);
   }
-  if (alphaMissenseScore !== null) {
+  if (isMissense && alphaMissenseScore !== null) {
     if (alphaMissenseScore >= 0.564) {
       pathogenicInSilicoReasons.push(`AlphaMissense=${alphaMissenseScore.toFixed(3)}`);
     } else if (alphaMissenseScore <= 0.34) {
       benignInSilicoReasons.push(`AlphaMissense=${alphaMissenseScore.toFixed(3)}`);
     }
   }
-  if (caddPhred !== null) {
+  // Use CADD only as a missense fallback when neither REVEL nor AlphaMissense provided a prediction
+  if (
+    isMissense &&
+    revelScore === null &&
+    alphaMissenseScore === null &&
+    caddPhred !== null
+  ) {
     if (caddPhred >= 25) pathogenicInSilicoReasons.push(`CADD=${caddPhred.toFixed(1)}`);
     else if (caddPhred < 15) benignInSilicoReasons.push(`CADD=${caddPhred.toFixed(1)}`);
   }
 
-  if (pathogenicInSilicoReasons.length > 0 && !isNullConsequence) {
+  if (pathogenicInSilicoReasons.length > 0 && benignInSilicoReasons.length === 0 && !triggeredPvs1) {
     criteria.push({
       code: 'PP3',
       strength: 'Soporte',
@@ -3467,13 +3594,13 @@ async function resolveTranscriptByProteinChange(
       clauses.push(`("${gene}"[gene] AND "${hgvsStripped}")`);
     }
     const term = clauses.join(' OR ');
-    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=${encodeURIComponent(term)}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const searchResp = await throttledNcbiFetch(searchUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (searchResp.ok) {
       const searchData = (await searchResp.json()) as { esearchresult?: { idlist?: string[] } };
       const ids = searchData.esearchresult?.idlist ?? [];
       if (ids.length > 0) {
-        const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+        const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
         const summaryResp = await throttledNcbiFetch(summaryUrl, delayMs, useNcbiApiKey, requestApiKey);
         if (summaryResp.ok) {
           const summaryData = (await summaryResp.json()) as {
@@ -3593,7 +3720,7 @@ async function resolveTranscriptByProteinChange(
       const inputCoding = parseCodingChangeForOffset(normalizedHgvs);
       for (const cand of unmatchedGeneClinvar.slice(0, 3)) {
         try {
-          const vcvUrl = `${NCBI_BASE}/efetch.fcgi?db=clinvar&rettype=vcv&id=${encodeURIComponent(cand.variationId)}&is_variationid&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+          const vcvUrl = `${NCBI_BASE}/efetch.fcgi?db=clinvar&rettype=vcv&id=${encodeURIComponent(cand.variationId)}&is_variationid&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
           const vcvResp = await throttledNcbiFetch(vcvUrl, delayMs, useNcbiApiKey, requestApiKey);
           if (!vcvResp.ok) continue;
           const rawXml = await vcvResp.text();
@@ -4314,7 +4441,7 @@ async function fetchClinVarByVariationId(
   useNcbiApiKey = false,
   requestApiKey?: string
 ): Promise<{ variationId: string; summary: ClinVarSummaryRecord } | null> {
-  const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(variationId)}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+  const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(variationId)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
   const resp = await throttledNcbiFetch(summaryUrl, delayMs, useNcbiApiKey, requestApiKey);
   if (!resp.ok) return null;
   const data = (await resp.json()) as {
@@ -4395,7 +4522,7 @@ async function resolveGenomicWithEnsemblVep(
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'User-Agent': 'ClinVarGermlineReMapper/1.0 (bioinformatics@clinvarmapper.local)',
+          'User-Agent': 'SNVReClass/1.0 (bioinformatics@snvreclass.local)',
         },
         body: JSON.stringify({ variants: [`${chr} ${pos} . ${ref} ${alt} . . .`] }),
       });
@@ -4533,13 +4660,13 @@ async function searchClinVarByGenomicCoords(
   const term = Array.from(posQueries).join(' OR ');
 
   try {
-    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=${encodeURIComponent(term)}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+    const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
     const searchResp = await throttledNcbiFetch(searchUrl, delayMs, useNcbiApiKey, requestApiKey);
     if (searchResp.ok) {
       const searchData = (await searchResp.json()) as { esearchresult?: { idlist?: string[] } };
       const ids = searchData.esearchresult?.idlist ?? [];
       if (ids.length > 0) {
-        const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=ClinVarGermlineReMapper&email=bioinformatics@clinvarmapper.local`;
+        const summaryUrl = `${NCBI_BASE}/esummary.fcgi?db=clinvar&retmode=json&id=${encodeURIComponent(ids.join(','))}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
         const summaryResp = await throttledNcbiFetch(summaryUrl, delayMs, useNcbiApiKey, requestApiKey);
         if (summaryResp.ok) {
           const summaryData = (await summaryResp.json()) as {
@@ -4839,7 +4966,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v15|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+    cacheKey = `v20|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -4980,7 +5107,7 @@ export async function annotateVariant(params: {
               ? 'INTRONIC_C_ONLY'
               : inputProteinChange || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v19|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v20|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
@@ -5445,7 +5572,10 @@ export async function annotateVariant(params: {
     normalizedHgvs,
     isNearIntronic,
     vepCoords,
-    vepCoordsBuild
+    vepCoordsBuild,
+    delayMs,
+    useNcbiApiKey,
+    requestApiKey
   );
 
   const result: VariantAnnotationResult = {
