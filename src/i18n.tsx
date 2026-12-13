@@ -1,0 +1,465 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import type { VerdictCategory, VariantAnnotationResult } from './types';
+import { UI_TRANSLATIONS, type UiDictionary } from './locales/ui';
+import { INPUT_PANEL_TRANSLATIONS, type InputPanelDictionary } from './locales/inputPanel';
+
+export type Language = 'en' | 'de' | 'fr' | 'it' | 'es' | 'pt';
+
+export const LOCALE_BY_LANG: Record<Language, string> = {
+  en: 'en-GB',
+  de: 'de-DE',
+  fr: 'fr-FR',
+  it: 'it-IT',
+  es: 'es-ES',
+  pt: 'pt-PT',
+};
+
+const VALID_LANGUAGES = new Set<Language>(['en', 'de', 'fr', 'it', 'es', 'pt']);
+const LANGUAGE_STORAGE_KEY = 'snv_reclass_lang_v1';
+
+interface LanguageContextValue {
+  lang: Language;
+  setLang: (next: Language) => void;
+  isEn: boolean;
+  locale: string;
+  t: UiDictionary;
+  tInput: InputPanelDictionary;
+}
+
+const LanguageContext = createContext<LanguageContextValue>({
+  lang: 'en',
+  setLang: () => {},
+  isEn: true,
+  locale: 'en-GB',
+  t: UI_TRANSLATIONS.en,
+  tInput: INPUT_PANEL_TRANSLATIONS.en,
+});
+
+function readStoredLanguage(): Language {
+  try {
+    const raw = localStorage.getItem(LANGUAGE_STORAGE_KEY) as Language | null;
+    if (raw && VALID_LANGUAGES.has(raw)) return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'en';
+}
+
+export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [lang, setLangState] = useState<Language>(() => readStoredLanguage());
+
+  const setLang = (next: Language) => {
+    setLangState(next);
+    try {
+      localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  return (
+    <LanguageContext.Provider
+      value={{
+        lang,
+        setLang,
+        isEn: lang === 'en',
+        locale: LOCALE_BY_LANG[lang],
+        t: UI_TRANSLATIONS[lang],
+        tInput: INPUT_PANEL_TRANSLATIONS[lang],
+      }}
+    >
+      {children}
+    </LanguageContext.Provider>
+  );
+};
+
+export function useLanguage(): LanguageContextValue {
+  return useContext(LanguageContext);
+}
+
+const TRANSCRIPT_SOURCE_LABELS: Record<
+  Language,
+  Record<VariantAnnotationResult['transcriptSource'], string>
+> = {
+  en: {
+    Usuario: 'Provided by user',
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (previous version)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Canonical (Ensembl/RefSeq)',
+    'No canónico': 'Non-canonical',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'Unresolved',
+  },
+  de: {
+    Usuario: 'Vom Benutzer angegeben',
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (Vorversion)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Kanonisch (Ensembl/RefSeq)',
+    'No canónico': 'Nicht-kanonisch',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'Nicht aufgelöst',
+  },
+  fr: {
+    Usuario: "Fourni par l'utilisateur",
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (version précédente)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Canonique (Ensembl/RefSeq)',
+    'No canónico': 'Non canonique',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'Non résolu',
+  },
+  it: {
+    Usuario: "Fornito dall'utente",
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (versione precedente)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Canonico (Ensembl/RefSeq)',
+    'No canónico': 'Non canonico',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'Non risolto',
+  },
+  es: {
+    Usuario: 'Usuario',
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (versión previa)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Canónico (Ensembl/RefSeq)',
+    'No canónico': 'No canónico',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'No resuelto',
+  },
+  pt: {
+    Usuario: 'Fornecido pelo utilizador',
+    'MANE Select (Ensembl)': 'MANE Select (Ensembl)',
+    'MANE Select (versión previa)': 'MANE Select (versão anterior)',
+    'MANE Plus Clinical': 'MANE Plus Clinical',
+    'Canónico (Ensembl/RefSeq)': 'Canónico (Ensembl/RefSeq)',
+    'No canónico': 'Não canónico',
+    'ClinVar RefSeq': 'ClinVar RefSeq',
+    'No resuelto': 'Não resolvido',
+  },
+};
+
+export function localizeTranscriptSource(
+  source: VariantAnnotationResult['transcriptSource'],
+  lang: Language
+): string {
+  return TRANSCRIPT_SOURCE_LABELS[lang][source] || source;
+}
+
+const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
+  en: {
+    benign: 'Benign',
+    likely_benign: 'Likely benign',
+    vus: 'Uncertain significance (VUS)',
+    likely_pathogenic: 'Likely pathogenic',
+    pathogenic: 'Pathogenic',
+    conflicting: 'Conflicting classifications',
+    franklin: 'Franklin ACMG',
+    not_found: 'Not found',
+    error: 'Query error',
+  },
+  de: {
+    benign: 'Benigne',
+    likely_benign: 'Wahrscheinlich benigne',
+    vus: 'Unklare Signifikanz (VUS)',
+    likely_pathogenic: 'Wahrscheinlich pathogen',
+    pathogenic: 'Pathogen',
+    conflicting: 'Widersprüchliche Klassifikationen',
+    franklin: 'Franklin ACMG',
+    not_found: 'Nicht gefunden',
+    error: 'Abfragefehler',
+  },
+  fr: {
+    benign: 'Bénin',
+    likely_benign: 'Probablement bénin',
+    vus: 'Signification incertaine (VUS)',
+    likely_pathogenic: 'Probablement pathogène',
+    pathogenic: 'Pathogène',
+    conflicting: 'Classifications conflictuelles',
+    franklin: 'Franklin ACMG',
+    not_found: 'Non trouvé',
+    error: 'Erreur de requête',
+  },
+  it: {
+    benign: 'Benigna',
+    likely_benign: 'Probabilmente benigna',
+    vus: 'Significato incerto (VUS)',
+    likely_pathogenic: 'Probabilmente patogenica',
+    pathogenic: 'Patogenica',
+    conflicting: 'Classificazioni contrastanti',
+    franklin: 'Franklin ACMG',
+    not_found: 'Non trovata',
+    error: 'Errore di query',
+  },
+  es: {
+    benign: 'Benigna',
+    likely_benign: 'Probablemente benigna',
+    vus: 'Significado incierto (VUS)',
+    likely_pathogenic: 'Probablemente patogénica',
+    pathogenic: 'Patogénica',
+    conflicting: 'Interpretación conflictiva',
+    franklin: 'Franklin ACMG',
+    not_found: 'No encontrada',
+    error: 'Error de consulta',
+  },
+  pt: {
+    benign: 'Benigna',
+    likely_benign: 'Provavelmente benigna',
+    vus: 'Significado incerto (VUS)',
+    likely_pathogenic: 'Provavelmente patogénica',
+    pathogenic: 'Patogénica',
+    conflicting: 'Classificações conflituosas',
+    franklin: 'Franklin ACMG',
+    not_found: 'Não encontrada',
+    error: 'Erro de consulta',
+  },
+};
+
+export function localizeSingleTermVerdict(raw: string, lang: Language): string {
+  const low = (raw || '').trim().toLowerCase();
+  if (!low) return raw;
+  if (low.includes('likely pathogenic') || low.includes('probablemente patog')) {
+    return VERDICT_BY_CATEGORY[lang].likely_pathogenic;
+  }
+  if (low.includes('pathogenic') || low.includes('patogénica') || low.includes('patogenica')) {
+    return VERDICT_BY_CATEGORY[lang].pathogenic;
+  }
+  if (low.includes('likely benign') || low.includes('probablemente benign')) {
+    return VERDICT_BY_CATEGORY[lang].likely_benign;
+  }
+  if (low.includes('benign') || low.includes('benigna')) {
+    return VERDICT_BY_CATEGORY[lang].benign;
+  }
+  if (low.includes('uncertain') || low.includes('vus') || low.includes('incierto')) {
+    return VERDICT_BY_CATEGORY[lang].vus;
+  }
+  if (low.includes('conflict')) {
+    return VERDICT_BY_CATEGORY[lang].conflicting;
+  }
+  return raw;
+}
+
+export function localizeVerdictLabel(
+  category: VerdictCategory,
+  verdictLabelEs: string,
+  lang: Language,
+  result?: VariantAnnotationResult
+): string {
+  if (lang === 'es') return verdictLabelEs;
+
+  if (category === 'franklin') {
+    const clsRaw = result?.franklinResult?.classificationEn || verdictLabelEs || '';
+    const localizedCls = clsRaw ? localizeSingleTermVerdict(clsRaw, lang) : '';
+    return localizedCls ? `Franklin: ${localizedCls}` : VERDICT_BY_CATEGORY[lang].franklin;
+  }
+  if (category === 'not_found') {
+    if (!verdictLabelEs) return '';
+    return VERDICT_BY_CATEGORY[lang].not_found;
+  }
+  if (category === 'error') {
+    return VERDICT_BY_CATEGORY[lang].error;
+  }
+  return VERDICT_BY_CATEGORY[lang][category] || verdictLabelEs;
+}
+
+const REVIEW_STRENGTH_BY_STARS: Record<Language, Record<number, string>> = {
+  en: {
+    4: '4 stars · Practice guideline',
+    3: '3 stars · Reviewed by expert panel',
+    2: '2 stars · Multiple submitters, no conflicts',
+    1: '1 star · Single submitter / criteria provided',
+    0: '0 stars · No assertion criteria provided',
+  },
+  de: {
+    4: '4 Sterne · Klinische Leitlinie',
+    3: '3 Sterne · Expertenpanel geprüft',
+    2: '2 Sterne · Mehrere Einreicher, ohne Konflikte',
+    1: '1 Stern · Einzelner Einreicher / Kriterien vorhanden',
+    0: '0 Sterne · Keine Bewertungskriterien',
+  },
+  fr: {
+    4: '4 étoiles · Recommandation pratique',
+    3: "3 étoiles · Revu par panel d'experts",
+    2: '2 étoiles · Soumetteurs multiples, sans conflit',
+    1: '1 étoile · Soumetteur unique / critères fournis',
+    0: '0 étoile · Aucun critère fourni',
+  },
+  it: {
+    4: '4 stelle · Linea guida clinica',
+    3: '3 stelle · Revisionato da panel di esperti',
+    2: '2 stelle · Più laboratori, senza conflitti',
+    1: '1 stella · Singolo laboratorio / criteri forniti',
+    0: '0 stelle · Nessun criterio fornito',
+  },
+  es: {
+    4: '4 estrellas · Guía práctica',
+    3: '3 estrellas · Revisado por panel de expertos',
+    2: '2 estrellas · Múltiples laboratorios sin conflicto',
+    1: '1 estrella · Un remitente / criterios proporcionados',
+    0: '0 estrellas · Sin criterios de evaluación',
+  },
+  pt: {
+    4: '4 estrelas · Diretriz clínica',
+    3: '3 estrelas · Revisto por painel de peritos',
+    2: '2 estrelas · Múltiplos laboratórios, sem conflito',
+    1: '1 estrela · Submissor único / critérios fornecidos',
+    0: '0 estrelas · Sem critérios fornecidos',
+  },
+};
+
+export function localizeReviewStrength(result: VariantAnnotationResult, lang: Language): string {
+  const raw = result.reviewStrengthLabel || '';
+  if (lang === 'es' || !raw) return raw;
+
+  if (result.category === 'franklin') {
+    if (/Sin criterios ACMG disparados/i.test(raw)) {
+      const noCriteria: Record<Language, string> = {
+        en: 'No ACMG criteria triggered',
+        de: 'Keine ACMG-Kriterien ausgelöst',
+        fr: 'Aucun critère ACMG déclenché',
+        it: 'Nessun criterio ACMG attivato',
+        es: raw,
+        pt: 'Nenhum critério ACMG ativado',
+      };
+      return noCriteria[lang];
+    }
+    return raw.replace(/^Criterios:\s*/i, UI_TRANSLATIONS[lang].results.criteriaPrefix);
+  }
+
+  if (typeof result.reviewStars === 'number' && result.reviewStars in REVIEW_STRENGTH_BY_STARS[lang]) {
+    return REVIEW_STRENGTH_BY_STARS[lang][result.reviewStars];
+  }
+
+  if (result.reviewStatusEn && lang === 'en') {
+    const stars = result.reviewStars ?? 0;
+    const starText = stars === 1 ? '1 star' : `${stars} stars`;
+    return `${starText} · ${result.reviewStatusEn}`;
+  }
+  return raw;
+}
+
+export function localizeSourceLabel(label: string, lang: Language): string {
+  if (lang === 'es' || !label) return label;
+  const labels: Record<Language, { noMatch: string; notFound: string; error: string }> = {
+    en: { noMatch: 'No transcript match', notFound: 'Not found', error: 'Error' },
+    de: { noMatch: 'Keine Transkript-Übereinstimmung', notFound: 'Nicht gefunden', error: 'Fehler' },
+    fr: { noMatch: 'Aucune concordance de transcrit', notFound: 'Non trouvé', error: 'Erreur' },
+    it: { noMatch: 'Nessuna corrispondenza trascritto', notFound: 'Non trovata', error: 'Errore' },
+    es: { noMatch: label, notFound: label, error: label },
+    pt: { noMatch: 'Sem correspondência de transcrito', notFound: 'Não encontrada', error: 'Erro' },
+  };
+  if (/Sin coincidencia de tránscrito/i.test(label)) return labels[lang].noMatch;
+  if (/No encontrada/i.test(label)) return labels[lang].notFound;
+  if (/Error/i.test(label) && !/ClinVar|Franklin/i.test(label)) return labels[lang].error;
+  return label;
+}
+
+export function localizeHistorySource(source: string, lang: Language): string {
+  if (lang === 'es') return source;
+  if (source === 'Caché' || source === 'Caché local') {
+    return UI_TRANSLATIONS[lang].results.localCache;
+  }
+  return localizeSourceLabel(source, lang);
+}
+
+export function localizeAcmgDirection(direction: string, lang: Language): string {
+  if (lang === 'es') return direction;
+  if (direction === 'Patogénico') {
+    return { en: 'Pathogenic', de: 'Pathogen', fr: 'Pathogène', it: 'Patogenico', es: direction, pt: 'Patogénico' }[lang];
+  }
+  if (direction === 'Benigno') {
+    return { en: 'Benign', de: 'Benigne', fr: 'Bénin', it: 'Benigno', es: direction, pt: 'Benigno' }[lang];
+  }
+  return direction;
+}
+
+export function localizeAcmgStrength(strength: string, lang: Language): string {
+  if (lang === 'es') return strength;
+  const table: Record<string, Record<Language, string>> = {
+    'Muy Fuerte': { en: 'Very Strong', de: 'Sehr stark', fr: 'Très fort', it: 'Molto forte', es: 'Muy Fuerte', pt: 'Muito Forte' },
+    Fuerte: { en: 'Strong', de: 'Stark', fr: 'Fort', it: 'Forte', es: 'Fuerte', pt: 'Forte' },
+    Moderado: { en: 'Moderate', de: 'Moderat', fr: 'Modéré', it: 'Moderato', es: 'Moderado', pt: 'Moderado' },
+    Soporte: { en: 'Supporting', de: 'Unterstützend', fr: 'Support', it: 'Di supporto', es: 'Soporte', pt: 'Suporte' },
+    'Stand-Alone': { en: 'Stand-Alone', de: 'Eigenständig', fr: 'Autonome', it: 'Autonomo', es: 'Stand-Alone', pt: 'Isolado' },
+  };
+  return table[strength]?.[lang] || strength;
+}
+
+export function localizeBackendNote(note: string, lang: Language): string {
+  if (!note) return note;
+  const replacements: Record<Language, { intronFail: string; exonStart: string; exonEnd: string; proteinCheck: string; codonFail: string; refFail: string }> = {
+    en: {
+      intronFail: 'No gene transcript matched the exon boundary and reference nucleotide.',
+      exonStart: 'exon start',
+      exonEnd: 'exon end',
+      proteinCheck: 'Protein check',
+      codonFail: 'Mathematical inconsistency between codon and nucleotide (HGVSp vs HGVSc)',
+      refFail: 'No gene transcript matched the indicated reference nucleotide.',
+    },
+    de: {
+      intronFail: 'Kein Gentranskript entsprach Exongrenze und Referenz-Nukleotid.',
+      exonStart: 'Exonanfang',
+      exonEnd: 'Exonende',
+      proteinCheck: 'Proteinprüfung',
+      codonFail: 'Mathematische Inkonsistenz zwischen Codon und Nukleotid (HGVSp vs. HGVSc)',
+      refFail: 'Kein Gentranskript entsprach dem angegebenen Referenz-Nukleotid.',
+    },
+    fr: {
+      intronFail: 'Aucun transcrit du gène ne correspond à la jonction exonique et au nucléotide réf.',
+      exonStart: "début d'exon",
+      exonEnd: "fin d'exon",
+      proteinCheck: 'Vérification protéique',
+      codonFail: 'Incohérence mathématique entre codon et nucléotide (HGVSp vs HGVSc)',
+      refFail: 'Aucun transcrit du gène ne correspond au nucléotide de référence indiqué.',
+    },
+    it: {
+      intronFail: 'Nessun trascritto del gene corrisponde al confine esonico e al nucleotide ref.',
+      exonStart: 'inizio esone',
+      exonEnd: 'fine esone',
+      proteinCheck: 'Verifica proteica',
+      codonFail: 'Incoerenza matematica tra codone e nucleotide (HGVSp vs HGVSc)',
+      refFail: 'Nessun trascritto del gene corrisponde al nucleotide di riferimento indicato.',
+    },
+    es: {
+      intronFail: note,
+      exonStart: 'inicio de exón',
+      exonEnd: 'final de exón',
+      proteinCheck: 'Verificación proteica',
+      codonFail: 'Inconsistencia matemática entre codón y nucleótido (HGVSp vs HGVSc)',
+      refFail: note,
+    },
+    pt: {
+      intronFail: 'Nenhum transcrito do gene correspondeu ao limite exónico e ao nucleótido ref.',
+      exonStart: 'início de exão',
+      exonEnd: 'fim de exão',
+      proteinCheck: 'Verificação proteica',
+      codonFail: 'Inconsistência matemática entre codão e nucleótido (HGVSp vs HGVSc)',
+      refFail: 'Nenhum transcrito do gene correspondeu ao nucleótido de referência indicado.',
+    },
+  };
+
+  if (
+    /Inconsistencia matemática entre codón y nucleótido|1ª verificación de seguridad|FALLO_POSICION_CODON|3n-2|3\*n/i.test(
+      note
+    )
+  ) {
+    return replacements[lang].codonFail;
+  }
+  if (lang === 'es') return note;
+  if (/Ningún tránscrito.*nucleótido de referencia/i.test(note)) {
+    return replacements[lang].refFail;
+  }
+  return note
+    .replace(/Ningún tránscrito del gen cumplió borde de exón y nucleótido de referencia\.?/gi, replacements[lang].intronFail)
+    .replace(/inicio de exón/gi, replacements[lang].exonStart)
+    .replace(/final de exón/gi, replacements[lang].exonEnd)
+    .replace(/Verificación proteica/gi, replacements[lang].proteinCheck);
+}

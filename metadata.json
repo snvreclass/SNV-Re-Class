@@ -1,0 +1,6 @@
+{
+  "name": "ClinVarMapper",
+  "description": "Aplicación bioinformática y generador R Shiny para mapeo de variantes HGVS en ClinVar y Franklin (ACMG) con caché local, control de latencia y exportación a Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
