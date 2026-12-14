@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -211,6 +212,29 @@ async function startServer() {
       installR: R_INSTALL_PACKAGES_SCRIPT,
     });
   });
+
+  // Explicitly serve root SEO & search-engine verification files in both dev and production
+  const rootStaticFiles: Record<string, string> = {
+    '/BingSiteAuth.xml': 'application/xml; charset=utf-8',
+    '/sitemap.xml': 'application/xml; charset=utf-8',
+    '/robots.txt': 'text/plain; charset=utf-8',
+  };
+  for (const [routePath, contentType] of Object.entries(rootStaticFiles)) {
+    const fileName = routePath.slice(1);
+    app.get(routePath, (_req, res, next) => {
+      const candidates = [
+        path.resolve(__dirname, 'dist', fileName),
+        path.resolve(__dirname, 'public', fileName),
+      ];
+      const existing = candidates.find((p) => fs.existsSync(p));
+      if (!existing) {
+        next();
+        return;
+      }
+      res.setHeader('Content-Type', contentType);
+      res.sendFile(existing);
+    });
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
