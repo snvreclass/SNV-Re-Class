@@ -61,6 +61,13 @@ export const VerdictText: React.FC<{
           <span>{label}</span>
         </span>
       );
+    case 'other':
+      return (
+        <span className="text-amber-700 font-medium inline-flex items-center gap-1.5">
+          <span aria-hidden="true">■</span>
+          <span>{label}</span>
+        </span>
+      );
     case 'franklin':
       return (
         <span className="text-teal-700 font-semibold inline-flex items-center gap-1.5">

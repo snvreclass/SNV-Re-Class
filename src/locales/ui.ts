@@ -142,6 +142,7 @@ export interface UiDictionary {
       likely_pathogenic: string;
       pathogenic: string;
       conflicting: string;
+      other: string;
     };
   };
   history: {
@@ -376,6 +377,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Likely pathogenic (LP)',
         pathogenic: 'Pathogenic (P)',
         conflicting: 'Conflicting classifications',
+        other: 'Other (Drug response, Risk factor...)',
       },
     },
     history: {
@@ -613,6 +615,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Wahrscheinlich pathogen (LP)',
         pathogenic: 'Pathogen (P)',
         conflicting: 'Widersprüchliche Klassifikationen',
+        other: 'Sonstige (Drug response, Risk factor...)',
       },
     },
     history: {
@@ -850,6 +853,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Probablement pathogène (LP)',
         pathogenic: 'Pathogène (P)',
         conflicting: 'Classifications conflictuelles',
+        other: 'Autres (Drug response, Risk factor...)',
       },
     },
     history: {
@@ -1087,6 +1091,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Probabilmente patogenica (LP)',
         pathogenic: 'Patogenica (P)',
         conflicting: 'Classificazioni contrastanti',
+        other: 'Altri (Drug response, Risk factor...)',
       },
     },
     history: {
@@ -1324,6 +1329,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Probablemente patogénica (LP)',
         pathogenic: 'Patogénica (P)',
         conflicting: 'Interpretación conflictiva',
+        other: 'Otros (Drug response, Risk factor...)',
       },
     },
     history: {
@@ -1561,6 +1567,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         likely_pathogenic: 'Provavelmente patogénica (LP)',
         pathogenic: 'Patogénica (P)',
         conflicting: 'Classificações conflituosas',
+        other: 'Outros (Drug response, Risk factor...)',
       },
     },
     history: {

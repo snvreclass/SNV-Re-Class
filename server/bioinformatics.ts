@@ -1978,7 +1978,7 @@ function classifyVerdictEn(rawEn: string): { category: VerdictCategory; labelEs:
   if (lower.includes('benign')) {
     return { category: 'benign', labelEs: 'Benigna' };
   }
-  return { category: 'vus', labelEs: rawEn || 'No clasificada' };
+  return { category: 'other', labelEs: rawEn || 'Otros' };
 }
 
 function mapReviewStatus(reviewStatusEn: string): { stars: number; labelEs: string } {
@@ -4900,7 +4900,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v21|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+    cacheKey = `v22|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -5041,7 +5041,7 @@ export async function annotateVariant(params: {
               ? 'INTRONIC_C_ONLY'
               : inputProteinChange || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v21|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);

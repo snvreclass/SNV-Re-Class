@@ -33,3 +33,7 @@ Any additional columns to the right (for example, `Previous_Verdict`) are not ev
 ## Local cache
 
 Completed queries are automatically cached in `./snvreclass_local_cache` next to `app.R` to speed up repeat runs and stay within NCBI rate limits (maximum 3 requests/second per IP without an API key).
+
+
+## Github open project
+[Access the web application](https://snvreclass.com/)

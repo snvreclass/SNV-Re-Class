@@ -215,7 +215,8 @@ type CurrentClassificationTier =
   | 'vus'
   | 'likely_pathogenic'
   | 'pathogenic'
-  | 'conflicting';
+  | 'conflicting'
+  | 'other';
 
 const CURRENT_CLASS_KEYS: Array<Exclude<CurrentClassificationTier, ''>> = [
   'benign',
@@ -224,6 +225,7 @@ const CURRENT_CLASS_KEYS: Array<Exclude<CurrentClassificationTier, ''>> = [
   'likely_pathogenic',
   'pathogenic',
   'conflicting',
+  'other',
 ];
 
 function getExactCurrentTier(
@@ -236,11 +238,25 @@ function getExactCurrentTier(
   switch (result.category) {
     case 'benign':
     case 'likely_benign':
-    case 'vus':
     case 'likely_pathogenic':
     case 'pathogenic':
     case 'conflicting':
+    case 'other':
       return result.category;
+    case 'vus': {
+      // Backwards compatibility for cached entries where non-standard ClinVar classifications
+      // (e.g. drug response, risk factor, protective, association, affects, other) were stored as 'vus'.
+      const raw = (result.verdictRawEn || result.verdictLabelEs || '').toLowerCase().trim();
+      if (
+        raw &&
+        !raw.includes('uncertain significance') &&
+        !raw.includes('significado incierto') &&
+        !/\bvus\b/.test(raw)
+      ) {
+        return 'other';
+      }
+      return 'vus';
+    }
     case 'franklin': {
       if (result.franklinResult && result.franklinResult.available === false) {
         return null;
@@ -493,6 +509,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       likely_pathogenic: 0,
       pathogenic: 0,
       conflicting: 0,
+      other: 0,
     };
     const prevTierCounts: Record<Exclude<PrevVerdictMappedTier, ''>, number> = {
       pathogenic: 0,

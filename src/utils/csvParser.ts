@@ -30,14 +30,77 @@ export interface TabularDataset {
 
 const SAMPLE_VERDICT_LABELS: Record<
   Language,
-  { p: string; lp: string; vus: string; unc: string }
+  {
+    p: string;
+    lp: string;
+    vus: string;
+    lb: string;
+    b: string;
+    otherRisk: string;
+    otherDrug: string;
+    unc: string;
+  }
 > = {
-  en: { p: 'Pathogenic', lp: 'Likely pathogenic', vus: 'VUS', unc: 'Unclassified' },
-  de: { p: 'Pathogen', lp: 'Wahrscheinlich pathogen', vus: 'VUS', unc: 'Nicht klassifiziert' },
-  fr: { p: 'Pathogène', lp: 'Probablement pathogène', vus: 'VUS', unc: 'Non classifié' },
-  it: { p: 'Patogenica', lp: 'Probabilmente patogenica', vus: 'VUS', unc: 'Non classificata' },
-  es: { p: 'Patogénica', lp: 'Probablemente patogénica', vus: 'VUS', unc: 'Sin clasificar' },
-  pt: { p: 'Patogénica', lp: 'Provavelmente patogénica', vus: 'VUS', unc: 'Não classificada' },
+  en: {
+    p: 'Pathogenic',
+    lp: 'Likely pathogenic',
+    vus: 'VUS',
+    lb: 'Likely benign',
+    b: 'Benign',
+    otherRisk: 'Risk factor',
+    otherDrug: 'Drug response',
+    unc: 'Unclassified',
+  },
+  de: {
+    p: 'Pathogen',
+    lp: 'Wahrscheinlich pathogen',
+    vus: 'VUS',
+    lb: 'Wahrscheinlich benigne',
+    b: 'Benigne',
+    otherRisk: 'Risikofaktor',
+    otherDrug: 'Drug response',
+    unc: 'Nicht klassifiziert',
+  },
+  fr: {
+    p: 'Pathogène',
+    lp: 'Probablement pathogène',
+    vus: 'VUS',
+    lb: 'Probablement bénin',
+    b: 'Bénin',
+    otherRisk: 'Facteur de risque',
+    otherDrug: 'Drug response',
+    unc: 'Non classifié',
+  },
+  it: {
+    p: 'Patogenica',
+    lp: 'Probabilmente patogenica',
+    vus: 'VUS',
+    lb: 'Probabilmente benigna',
+    b: 'Benigna',
+    otherRisk: 'Fattore di rischio',
+    otherDrug: 'Drug response',
+    unc: 'Non classificata',
+  },
+  es: {
+    p: 'Patogénica',
+    lp: 'Probablemente patogénica',
+    vus: 'VUS',
+    lb: 'Probablemente benigna',
+    b: 'Benigna',
+    otherRisk: 'Factor de riesgo',
+    otherDrug: 'Drug response',
+    unc: 'Sin clasificar',
+  },
+  pt: {
+    p: 'Patogénica',
+    lp: 'Provavelmente patogénica',
+    vus: 'VUS',
+    lb: 'Provavelmente benigna',
+    b: 'Benigna',
+    otherRisk: 'Fator de risco',
+    otherDrug: 'Drug response',
+    unc: 'Não classificada',
+  },
 };
 
 const DEFAULT_CORE_COLS: Record<
@@ -134,32 +197,66 @@ export function getSampleCsv(
     return [
       header,
       `BRCA1,NM_007294.4,c.5277+1G>A,${v.p}`,
-      `BRCA2,NM_000059.4,c.5946del,${v.p}`,
+      `BRCA2,NM_000059.4,c.5946del,${v.vus}`,
+      `TP53,NM_000546.6,c.743G>A,${v.unc}`,
+      `PALB2,NM_024675.4,c.3113G>A,`,
+      `MYBPC3,NM_000256.3,c.1504C>T,${v.lp}`,
       `CFTR,NM_000492.4,c.2562T>G,${v.vus}`,
+      `BRCA2,NM_000059.4,c.865A>C,${v.b}`,
+      `ATM,NM_000051.4,c.2572T>C,${v.lb}`,
       `CHEK2,NM_007194.4,c.470T>C,${v.lp}`,
+      `APC,NM_000038.6,c.3920T>A,${v.otherRisk}`,
       `TTN,NM_001267550.2,c.1000A>T,${v.vus}`,
+      `DPYD,NM_000110.4,c.1905+1G>A,${v.otherDrug}`,
+      `APOE,NM_000041.4,c.388T>C,${v.unc}`,
       `TTN,NM_001267550.2,c.1000A>C,${v.unc}`,
+      `BRCA1,NM_007294.4,c.5095A>T,${v.vus}`,
+      `TP53,NM_000546.6,c.99999G>A,`,
+      `FAKEGENE1,NM_000000.1,c.123A>G,${v.lb}`,
     ].join('\n');
   }
   if (mode === '3col_protein') {
     return [
       header,
       `BRCA1,c.5095C>T,p.Arg1699Trp,${v.p}`,
-      `BRCA2,c.5946del,p.Ser1982ArgfsTer22,${v.p}`,
+      `BRCA2,c.5946del,p.Ser1982ArgfsTer22,${v.vus}`,
+      `TP53,c.743G>A,p.Arg248Gln,${v.unc}`,
+      `PALB2,c.3113G>A,p.Trp1038Ter,`,
+      `MYBPC3,c.1504C>T,p.Arg502Trp,${v.lp}`,
       `CFTR,c.2562T>G,p.Thr854=,${v.vus}`,
+      `BRCA2,c.865A>C,p.Asn289His,${v.b}`,
+      `ATM,c.2572T>C,p.Phe858Leu,${v.lb}`,
       `CHEK2,c.470T>C,p.Ile157Thr,${v.lp}`,
-      `TP53,c.743G>A,p.Arg248Gln,${v.p}`,
+      `APC,c.3920T>A,p.Ile1307Lys,${v.otherRisk}`,
+      `TTN,c.1000A>T,p.Lys334Ter,${v.vus}`,
+      `MTHFR,c.665C>T,p.Ala222Val,${v.otherDrug}`,
+      `APOE,c.388T>C,p.Cys130Arg,${v.unc}`,
       `TTN,c.1000A>C,p.Lys334Gln,${v.unc}`,
+      `BRCA1,c.5095C>T,p.Ala100Val,${v.vus}`,
+      `TP53,c.99999G>A,p.Gly9999Asp,`,
+      `FAKEGENE1,c.123A>G,p.Met1Val,${v.lb}`,
     ].join('\n');
   }
   if (mode === '1col_clinvar') {
     return [
       header,
-      `55480,${v.p}`,
-      `VCV000009325,${v.p}`,
-      `7105,${v.p}`,
-      `128060,${v.lp}`,
-      `12347,${v.p}`,
+      `37654,${v.p}`,
+      `VCV000009325,${v.vus}`,
+      `12356,${v.unc}`,
+      `126711,`,
+      `42540,${v.lp}`,
+      `43577,${v.vus}`,
+      `41567,${v.b}`,
+      `132736,${v.lb}`,
+      `5591,${v.lp}`,
+      `822,${v.otherRisk}`,
+      `2438002,${v.vus}`,
+      `432,${v.otherDrug}`,
+      `441269,${v.unc}`,
+      `17675,${v.p}`,
+      `999999999,${v.vus}`,
+      `VCV009999999,`,
+      `888888888,${v.lb}`,
     ].join('\n');
   }
   if (mode === '4col_genomic') {
@@ -167,31 +264,64 @@ export function getSampleCsv(
       return [
         header,
         `chr17-41215948-G-A,${v.p}`,
-        `13-32914437-GT-G,${v.p}`,
-        `chr7:117242918:T:G,${v.vus}`,
+        `13-32914437-GT-G,${v.vus}`,
+        `chr17:g.7577538C>T,${v.unc}`,
+        `16-23632683-C-T,`,
+        `11:47364249:G:A,${v.lp}`,
+        `13-32906480-A-C,${v.b}`,
+        `11-108137973-T-C,${v.lb}`,
         `22:29121087 A>G,${v.lp}`,
-        `chr17:g.7577538C>T,${v.p}`,
+        `5-112175211-T-A,${v.otherRisk}`,
+        `2-179659915-T-A,${v.vus}`,
+        `1-97915614-C-T,${v.otherDrug}`,
+        `19-45411941-T-C,${v.unc}`,
         `2-179659915-T-G,${v.unc}`,
+        `chr7:117242918:T:G,${v.vus}`,
+        `17-999999999-A-T,${v.vus}`,
+        `7-999999999-C-G,`,
+        `22-999999999-G-T,${v.lb}`,
       ].join('\n');
     }
     return [
       header,
       `17,41215948,G,A,${v.p}`,
-      `13,32914437,GT,G,${v.p}`,
-      `7,117242918,T,G,${v.vus}`,
+      `13,32914437,GT,G,${v.vus}`,
+      `17,7577538,C,T,${v.unc}`,
+      `16,23632683,C,T,`,
+      `11,47364249,G,A,${v.lp}`,
+      `13,32906480,A,C,${v.b}`,
+      `11,108137973,T,C,${v.lb}`,
       `22,29121087,A,G,${v.lp}`,
-      `17,7577538,C,T,${v.p}`,
+      `5,112175211,T,A,${v.otherRisk}`,
+      `2,179659915,T,A,${v.vus}`,
+      `1,97915614,C,T,${v.otherDrug}`,
+      `19,45411941,T,C,${v.unc}`,
       `2,179659915,T,G,${v.unc}`,
+      `7,117242918,T,G,${v.vus}`,
+      `17,999999999,A,T,${v.vus}`,
+      `7,999999999,C,G,`,
+      `22,999999999,G,T,${v.lb}`,
     ].join('\n');
   }
   return [
     header,
     `BRCA1,c.5277+1G>A,${v.p}`,
-    `BRCA2,c.5946del,${v.p}`,
+    `BRCA2,c.5946del,${v.vus}`,
+    `TP53,c.743G>A,${v.unc}`,
+    `PALB2,c.3113G>A,`,
+    `MYBPC3,c.1504C>T,${v.lp}`,
     `CFTR,c.2562T>G,${v.vus}`,
+    `BRCA2,c.865A>C,${v.b}`,
+    `ATM,c.2572T>C,${v.lb}`,
     `CHEK2,c.470T>C,${v.lp}`,
+    `APC,c.3920T>A,${v.otherRisk}`,
     `TTN,c.1000A>T,${v.vus}`,
+    `DPYD,c.1905+1G>A,${v.otherDrug}`,
+    `APOE,c.388T>C,${v.unc}`,
     `TTN,c.1000A>C,${v.unc}`,
+    `BRCA1,c.5095A>T,${v.vus}`,
+    `TP53,c.99999G>A,`,
+    `FAKEGENE1,c.123A>G,${v.lb}`,
   ].join('\n');
 }
 

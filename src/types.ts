@@ -24,6 +24,7 @@ export type VerdictCategory =
   | 'likely_benign'
   | 'vus'
   | 'conflicting'
+  | 'other'
   | 'franklin'
   | 'not_found'
   | 'error';

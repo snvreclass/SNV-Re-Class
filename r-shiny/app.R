@@ -213,7 +213,7 @@ classify_verdict <- function(verdict_en) {
   if (str_detect(v, "benign/likely benign")) return(list(cat = "benign", label = "Benign / Likely benign"))
   if (str_detect(v, "likely benign")) return(list(cat = "likely_benign", label = "Likely benign"))
   if (str_detect(v, "benign")) return(list(cat = "benign", label = "Benign"))
-  list(cat = "vus", label = ifelse(nzchar(verdict_en), verdict_en, "Unclassified"))
+  list(cat = "other", label = ifelse(nzchar(verdict_en), verdict_en, "Other"))
 }
 
 format_clinvar_review_strength <- function(review_status) {

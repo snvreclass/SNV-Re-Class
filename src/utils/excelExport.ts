@@ -63,6 +63,9 @@ function getVerdictExcelStyle(result?: VariantAnnotationResult): VerdictExcelSty
   if (result.category === 'benign') {
     return { fillArgb: 'FF2E7D32', fontArgb: 'FFFFFFFF' }; // Verde
   }
+  if (result.category === 'other') {
+    return { fillArgb: 'FFFEF3C7', fontArgb: 'FF92400E' }; // Ámbar claro (Otros: Drug response, Risk factor, etc.)
+  }
 
   // For Franklin classifications (variants not in ClinVar), match Franklin's weighted classification tier
   if (result.category === 'franklin') {

@@ -162,6 +162,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Likely pathogenic',
     pathogenic: 'Pathogenic',
     conflicting: 'Conflicting classifications',
+    other: 'Other',
     franklin: 'Franklin ACMG',
     not_found: 'Not found',
     error: 'Query error',
@@ -173,6 +174,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Wahrscheinlich pathogen',
     pathogenic: 'Pathogen',
     conflicting: 'Widersprüchliche Klassifikationen',
+    other: 'Sonstige',
     franklin: 'Franklin ACMG',
     not_found: 'Nicht gefunden',
     error: 'Abfragefehler',
@@ -184,6 +186,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Probablement pathogène',
     pathogenic: 'Pathogène',
     conflicting: 'Classifications conflictuelles',
+    other: 'Autres',
     franklin: 'Franklin ACMG',
     not_found: 'Non trouvé',
     error: 'Erreur de requête',
@@ -195,6 +198,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Probabilmente patogenica',
     pathogenic: 'Patogenica',
     conflicting: 'Classificazioni contrastanti',
+    other: 'Altri',
     franklin: 'Franklin ACMG',
     not_found: 'Non trovata',
     error: 'Errore di query',
@@ -206,6 +210,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Probablemente patogénica',
     pathogenic: 'Patogénica',
     conflicting: 'Interpretación conflictiva',
+    other: 'Otros',
     franklin: 'Franklin ACMG',
     not_found: 'No encontrada',
     error: 'Error de consulta',
@@ -217,6 +222,7 @@ const VERDICT_BY_CATEGORY: Record<Language, Record<VerdictCategory, string>> = {
     likely_pathogenic: 'Provavelmente patogénica',
     pathogenic: 'Patogénica',
     conflicting: 'Classificações conflituosas',
+    other: 'Outros',
     franklin: 'Franklin ACMG',
     not_found: 'Não encontrada',
     error: 'Erro de consulta',
@@ -287,6 +293,9 @@ export function localizeVerdictLabel(
   lang: Language,
   result?: VariantAnnotationResult
 ): string {
+  if (category === 'other') {
+    return result?.verdictRawEn || verdictLabelEs || VERDICT_BY_CATEGORY[lang].other;
+  }
   if (lang === 'es') return verdictLabelEs;
 
   if (category === 'franklin') {
