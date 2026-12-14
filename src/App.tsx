@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, ExternalLink } from 'lucide-react';
 import {
   BATCH_LIMIT_BY_MODE,
   type GenomeBuild,
@@ -41,6 +41,21 @@ import {
 type ActiveView = 'annotator' | 'history' | 'cache';
 
 const HISTORY_STORAGE_KEY = 'snv_reclass_local_history_v1';
+
+const GITHUB_REPO_URL = 'https://github.com/snvreclass/SNV-Re-Class';
+
+function GitHubIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.24.73-.53v-1.85c-3.03.66-3.67-1.45-3.67-1.45-.55-1.29-1.28-1.65-1.28-1.65-.92-.65.1-.65.1-.65 1.1.07 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92a2.16 2.16 0 0 1 .64-1.47c-2.47-.27-5.04-1.19-5.04-5.5 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 0 1 .09-2.64s.93-.29 3.12 1.1a10.67 10.67 0 0 1 5.5 0c2.1-1.39 3.02-1.1 3.02-1.1a3.76 3.76 0 0 1 .1 2.64c.83.83 1.2 1.74 1.2 2.94 0 4.21-2.57 5.13-5.04 5.4.45.37.82.92.82 2.02v3.03c0 .27.1.64.73.55A11 11 0 0 0 12 1.27Z" />
+    </svg>
+  );
+}
 
 function loadSavedHistory(): QueryHistoryEntry[] {
   try {
@@ -806,36 +821,51 @@ function AppContent() {
               </InfoTooltip>
             </div>
 
-            {/* European Flag Language Switcher (English default; EN · DE · FR · IT · ES · PT) */}
-            <div
-              role="tablist"
-              aria-label={t.app.languageSwitcherAria}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0"
-            >
-              {SUPPORTED_LANGUAGES.map((item) => {
-                const active = lang === item.code;
-                return (
-                  <button
-                    key={item.code}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    aria-label={item.nativeName}
-                    title={item.nativeName}
-                    onClick={() => handleLanguageChange(item.code)}
-                    className={`p-1.5 rounded transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007A33]/40 ${
-                      active
-                        ? 'bg-slate-900/10 ring-1 ring-slate-800/40 shadow-2xs opacity-100'
-                        : 'opacity-60 hover:opacity-100 hover:bg-slate-100'
-                    }`}
-                  >
-                    <FlagIcon
-                      lang={item.code}
-                      className="w-5 h-3.5 rounded-[2px] border border-slate-300/80 block"
-                    />
-                  </button>
-                );
-              })}
+            {/* Right utility group: GitHub repository link + Language Switcher */}
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={t.app.githubLinkAria}
+                title={t.app.githubLinkAria}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md shadow-2xs hover:text-slate-950 hover:bg-slate-100 hover:border-slate-400 transition-colors whitespace-nowrap"
+              >
+                <GitHubIcon className="w-3.5 h-3.5 text-slate-800" />
+                <span>GitHub</span>
+              </a>
+
+              {/* European Flag Language Switcher (English default; EN · DE · FR · IT · ES · PT) */}
+              <div
+                role="tablist"
+                aria-label={t.app.languageSwitcherAria}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0"
+              >
+                {SUPPORTED_LANGUAGES.map((item) => {
+                  const active = lang === item.code;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-label={item.nativeName}
+                      title={item.nativeName}
+                      onClick={() => handleLanguageChange(item.code)}
+                      className={`p-1.5 rounded transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007A33]/40 ${
+                        active
+                          ? 'bg-slate-900/10 ring-1 ring-slate-800/40 shadow-2xs opacity-100'
+                          : 'opacity-60 hover:opacity-100 hover:bg-slate-100'
+                      }`}
+                    >
+                      <FlagIcon
+                        lang={item.code}
+                        className="w-5 h-3.5 rounded-[2px] border border-slate-300/80 block"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -983,9 +1013,22 @@ function AppContent() {
       </main>
 
       <footer className="mt-auto border-t border-slate-200 bg-white">
-        <div className="max-w-[1440px] mx-auto px-6 py-3.5 text-[11px] text-slate-600 leading-relaxed">
-          <strong className="font-semibold text-slate-800">{t.app.disclaimerPrefix}</strong>{' '}
-          {t.app.disclaimerBody}
+        <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[11px] text-slate-600 leading-relaxed">
+          <div>
+            <strong className="font-semibold text-slate-800">{t.app.disclaimerPrefix}</strong>{' '}
+            {t.app.disclaimerBody}
+          </div>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t.app.githubLinkAria}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-[#007A33] transition-colors whitespace-nowrap shrink-0"
+          >
+            <GitHubIcon className="w-3.5 h-3.5" />
+            <span>{t.app.githubFooterText}</span>
+            <ExternalLink className="w-3 h-3 opacity-70" />
+          </a>
         </div>
       </footer>
     </div>

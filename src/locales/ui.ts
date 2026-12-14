@@ -30,6 +30,8 @@ export interface UiDictionary {
     serverConnectionError: string;
     disclaimerPrefix: string;
     disclaimerBody: string;
+    githubLinkAria: string;
+    githubFooterText: string;
   };
   results: {
     emptyTitle: string;
@@ -260,6 +262,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: 'Technical use disclaimer:',
       disclaimerBody:
         'This application is a bioinformatics tool for technical and research support; it is not a certified medical device / in vitro diagnostic (IVDR / CE marking) and does not replace professional clinical judgement or diagnostic validation.',
+      githubLinkAria: 'View SNV Re-Class source code on GitHub',
+      githubFooterText: 'Source code on GitHub',
     },
     results: {
       emptyTitle: 'Mapping results',
@@ -498,6 +502,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: 'Hinweis zur technischen Nutzung:',
       disclaimerBody:
         'Diese Anwendung ist ein bioinformatisches Werkzeug zur technischen Unterstützung und Forschung; sie ist kein zertifiziertes Medizinprodukt / In-vitro-Diagnostikum (IVDR / CE-Kennzeichnung) und ersetzt weder die klinische Beurteilung noch die diagnostische Validierung.',
+      githubLinkAria: 'SNV Re-Class Quellcode auf GitHub ansehen',
+      githubFooterText: 'Quellcode auf GitHub',
     },
     results: {
       emptyTitle: 'Mapping-Ergebnisse',
@@ -736,6 +742,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: "Avis d'usage technique :",
       disclaimerBody:
         "Cette application est un outil bioinformatique de soutien technique et de recherche ; elle ne constitue pas un dispositif médical de diagnostic in vitro certifié (IVDR / marquage CE) et ne remplace pas le jugement clinique ni la validation diagnostique.",
+      githubLinkAria: 'Voir le code source de SNV Re-Class sur GitHub',
+      githubFooterText: 'Code source sur GitHub',
     },
     results: {
       emptyTitle: 'Résultats du mapping',
@@ -974,6 +982,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: 'Avviso di uso tecnico:',
       disclaimerBody:
         'Questa applicazione è uno strumento bioinformatico di supporto tecnico e di ricerca; non è un dispositivo medico diagnostico in vitro certificato (IVDR / marcatura CE) e non sostituisce il giudizio clinico professionale né la validazione diagnostica.',
+      githubLinkAria: 'Visualizza il codice sorgente di SNV Re-Class su GitHub',
+      githubFooterText: 'Codice sorgente su GitHub',
     },
     results: {
       emptyTitle: 'Risultati del mapping',
@@ -1212,6 +1222,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: 'Aviso de uso técnico:',
       disclaimerBody:
         'Esta aplicación es una herramienta bioinformática de apoyo técnico y de investigación; no constituye un producto sanitario para diagnóstico in vitro certificado (IVDR / marcado CE) ni sustituye el criterio clínico profesional ni la validación diagnóstica.',
+      githubLinkAria: 'Ver código fuente de SNV Re-Class en GitHub',
+      githubFooterText: 'Código fuente en GitHub',
     },
     results: {
       emptyTitle: 'Resultados del mapeo',
@@ -1450,6 +1462,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       disclaimerPrefix: 'Aviso de utilização técnica:',
       disclaimerBody:
         'Esta aplicação é uma ferramenta bioinformática de apoio técnico e investigação; não é um dispositivo médico de diagnóstico in vitro certificado (IVDR / marcação CE) e não substitui o julgamento clínico profissional nem a validação diagnóstica.',
+      githubLinkAria: 'Ver código-fonte do SNV Re-Class no GitHub',
+      githubFooterText: 'Código-fonte no GitHub',
     },
     results: {
       emptyTitle: 'Resultados do mapeamento',
