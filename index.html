@@ -3,25 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SNV Re-Class — ClinVar &amp; Franklin Variant Reclassification</title>
+    <title>SNV Re-Class — Automated Germline Variant Classifier</title>
     <meta
       name="description"
-      content="Automated bioinformatics tool for SNV reclassification via ClinVar and Franklin (ACMG) APIs, with MANE transcript resolution, protein checks, and Excel export."
+      content="Automated SNV lookup in official genomic repositories for germline variant reclassification, transcript verification, and ACMG criteria evaluation."
     />
     <meta name="robots" content="index, follow" />
+    <meta name="bingbot" content="index, follow" />
     <meta name="msvalidate.01" content="6A8A81A7CDE6FD2F53206DCBDD20349B" />
     <meta name="theme-color" content="#007A33" />
     <link rel="canonical" href="https://snvreclass.com/" />
+    <link rel="alternate" hreflang="x-default" href="https://snvreclass.com/" />
     <link rel="icon" href="/favicon.ico" />
 
     <!-- OpenGraph -->
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://snvreclass.com/" />
     <meta property="og:site_name" content="SNV Re-Class" />
-    <meta property="og:title" content="SNV Re-Class — ClinVar &amp; Franklin Variant Reclassification" />
+    <meta property="og:title" content="SNV Re-Class — Automated Germline Variant Classifier" />
     <meta
       property="og:description"
-      content="Automated bioinformatics tool for SNV reclassification via ClinVar and Franklin (ACMG) APIs, with MANE transcript resolution, protein checks, and Excel export."
+      content="Automated SNV lookup in official genomic repositories for germline variant reclassification, transcript verification, and ACMG criteria evaluation."
     />
     <meta property="og:locale" content="en_US" />
     <meta property="og:locale:alternate" content="es_ES" />
@@ -32,10 +34,10 @@
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="SNV Re-Class — ClinVar &amp; Franklin Variant Reclassification" />
+    <meta name="twitter:title" content="SNV Re-Class — Automated Germline Variant Classifier" />
     <meta
       name="twitter:description"
-      content="Automated bioinformatics tool for SNV reclassification via ClinVar and Franklin (ACMG) APIs, with MANE transcript resolution, protein checks, and Excel export."
+      content="Automated SNV lookup in official genomic repositories for germline variant reclassification, transcript verification, and ACMG criteria evaluation."
     />
 
     <!-- Schema.org Structured Data -->
@@ -49,7 +51,7 @@
         "applicationCategory": "HealthApplication",
         "operatingSystem": "All",
         "inLanguage": ["en", "es", "de", "fr", "it", "pt"],
-        "description": "Automated bioinformatics tool for SNV reclassification via ClinVar and Franklin (ACMG) APIs, with MANE transcript resolution, protein checks, and Excel export.",
+        "description": "Automated SNV lookup in official genomic repositories for germline variant reclassification, transcript verification, and ACMG criteria evaluation.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -66,7 +68,39 @@
     />
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-emerald-100 selection:text-emerald-950">
-    <div id="root"></div>
+    <div id="root">
+      <main style="max-width: 960px; margin: 0 auto; padding: 32px 24px; font-family: system-ui, -apple-system, sans-serif; color: #0f172a;">
+        <h1 style="font-size: 1.75rem; font-weight: 700; margin: 0 0 8px;">SNV Re-Class — Automated Germline Variant Classifier</h1>
+        <p style="font-size: 0.95rem; color: #475569; margin: 0 0 20px; line-height: 1.6;">
+          Automated SNV lookup in official genomic repositories for germline variant reclassification,
+          hierarchical MANE transcript verification, ACMG criteria evaluation, and color-coded Excel export.
+        </p>
+        <section style="margin-bottom: 18px;">
+          <h2 style="font-size: 1.1rem; font-weight: 600; margin: 0 0 8px;">Supported Variant Input Formats</h2>
+          <ul style="margin: 0; padding-left: 20px; color: #334155; font-size: 0.9rem; line-height: 1.7;">
+            <li>3 columns with RefSeq/Ensembl Transcript: Gene, Transcript, and HGVS.c.</li>
+            <li>1 column with ClinVar Variation ID or VCV accession (assembly-independent).</li>
+            <li>Genomic coordinates (1 compact string or 4 split columns: Chr, Pos, Ref, Alt on GRCh37/hg19 or GRCh38/hg38).</li>
+            <li>3 columns with protein verification: HGNC Gene, HGVS.c, and HGVS.p (coding codon check and intronic exon-boundary verification).</li>
+            <li>2 columns fallback: HGNC Gene and HGVS.c with hierarchical MANE transcript resolution.</li>
+          </ul>
+        </section>
+        <section style="margin-bottom: 18px;">
+          <h2 style="font-size: 1.1rem; font-weight: 600; margin: 0 0 8px;">Key Clinical &amp; Technical Capabilities</h2>
+          <p style="font-size: 0.9rem; color: #334155; margin: 0; line-height: 1.6;">
+            Batch variant reclassification with Boolean AND/OR filtering, previous-verdict comparison,
+            conflicting submission weighting, local session caching, multilingual interface (EN, DE, FR, IT, ES, PT),
+            and structured .xlsx report generation. Open-source project available on
+            <a href="https://github.com/snvreclass/SNV-Re-Class" rel="noopener noreferrer" style="color: #007A33; text-decoration: underline;">GitHub</a>.
+          </p>
+        </section>
+        <noscript>
+          <p style="font-size: 0.9rem; color: #991b1b; margin-top: 16px;">
+            JavaScript is required to run the interactive SNV Re-Class variant reclassification table.
+          </p>
+        </noscript>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

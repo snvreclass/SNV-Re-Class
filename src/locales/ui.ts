@@ -233,7 +233,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   en: {
     app: {
       subtitleLine1:
-        'Automated tool for the reclassification of single nucleotide variants (SNVs) via API queries to official repositories and ACMG criteria calculation',
+        'Automated tool for the reclassification of single nucleotide variants (SNVs) via API to official repositories and ACMG criteria calculation',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: 'Interface language',
       mainNavAria: 'Main navigation',
@@ -473,7 +473,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   de: {
     app: {
       subtitleLine1:
-        'Automatisiertes Tool zur Reklassifizierung von Einzelnukleotid-Varianten (SNVs) mittels API-Abfragen offizieller Datenbanken und Berechnung von ACMG-Kriterien',
+        'Automatisiertes Tool zur Reklassifizierung von Einzelnukleotid-Varianten (SNVs) über API an offizielle Datenbanken und Berechnung von ACMG-Kriterien',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: 'Sprache der Benutzeroberfläche',
       mainNavAria: 'Hauptnavigation',
@@ -713,7 +713,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   fr: {
     app: {
       subtitleLine1:
-        'Outil automatisé pour la reclassification des variants mononucléotidiques (SNVs) via requêtes API aux bases officielles et calcul des critères ACMG',
+        'Outil automatisé pour la reclassification des variants mononucléotidiques (SNVs) via API aux bases officielles et calcul des critères ACMG',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: "Langue de l'interface",
       mainNavAria: 'Navigation principale',
@@ -953,7 +953,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   it: {
     app: {
       subtitleLine1:
-        'Strumento automatizzato per la riclassificazione delle varianti a singolo nucleotide (SNVs) tramite query API ai repository ufficiali e calcolo dei criteri ACMG',
+        'Strumento automatizzato per la riclassificazione delle varianti a singolo nucleotide (SNVs) tramite API ai repository ufficiali e calcolo dei criteri ACMG',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: "Lingua dell'interfaccia",
       mainNavAria: 'Navigazione principale',
@@ -1193,7 +1193,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   es: {
     app: {
       subtitleLine1:
-        'Consultor automatizado para la reclasificación de variantes de nucleótido único (SNVs) mediante consulta vía API a repositorios oficiales y cálculo de criterios ACMG',
+        'Consultor automatizado para la reclasificación de variantes de nucleótido único (SNVs) mediante API a repositorios oficiales y cálculo de criterios ACMG',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: 'Idioma de la interfaz',
       mainNavAria: 'Navegación principal',
@@ -1433,7 +1433,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
   pt: {
     app: {
       subtitleLine1:
-        'Ferramenta automatizada para a reclassificação de variantes de nucleótido único (SNVs) mediante consulta via API a repositórios oficiais e cálculo de critérios ACMG',
+        'Ferramenta automatizada para a reclassificação de variantes de nucleótido único (SNVs) via API a repositórios oficiais e cálculo de critérios ACMG',
       subtitleLine2: 'EUROMEDLAB 2027',
       languageSwitcherAria: 'Idioma da interface',
       mainNavAria: 'Navegação principal',

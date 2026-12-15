@@ -40,6 +40,10 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    next();
+  });
 
   // Clean up expired (>48h) isolated scope cache files on startup and every 6 hours
   pruneStaleScopeFiles();
@@ -244,9 +248,20 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.use(
+      '/assets',
+      express.static(path.resolve(distPath, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(express.static(distPath, { maxAge: '1h' }));
+    app.get(['/', '/index.html'], (_req, res) => {
+      res.setHeader('Cache-Control', 'public, max-age=300');
       res.sendFile(path.resolve(distPath, 'index.html'));
+    });
+    app.get('*', (_req, res) => {
+      res.status(404).type('text/plain; charset=utf-8').send('Not found');
     });
   }
 

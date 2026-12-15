@@ -703,25 +703,25 @@ function AppContent() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Strict 3-zone Top Bar Contract */}
-      <header className="sticky top-0 z-20 bg-white border-b border-slate-200">
+      <header data-nosnippet="" className="sticky top-0 z-20 bg-white border-b border-slate-200">
         <div className="max-w-[1440px] mx-auto px-6 min-h-14 py-1.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-6 gap-y-2">
-          <button
-            type="button"
-            onClick={() => setActiveView('annotator')}
-            className="flex flex-col items-center text-center focus:outline-none min-w-0 py-0.5"
-          >
-            <span
-              className="text-xl sm:text-2xl font-bold tracking-tight leading-none whitespace-nowrap bg-gradient-to-r from-red-600 via-slate-500 to-emerald-600 bg-clip-text text-transparent"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              SNV Re-Class
-            </span>
-            <span className="text-[11px] font-normal text-slate-500 leading-tight mt-1 max-w-md">
+          <div className="flex flex-col items-center text-center min-w-0 py-0.5">
+            <h1 className="leading-none m-0">
+              <button
+                type="button"
+                onClick={() => setActiveView('annotator')}
+                className="text-xl sm:text-2xl font-bold tracking-tight leading-none whitespace-nowrap bg-gradient-to-r from-red-600 via-slate-500 to-emerald-600 bg-clip-text text-transparent focus:outline-none cursor-pointer"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                SNV Re-Class
+              </button>
+            </h1>
+            <p className="text-[11px] font-normal text-slate-500 leading-tight mt-1 max-w-md m-0">
               {t.app.subtitleLine1}
               <br />
               <span className="font-medium text-slate-600">{t.app.subtitleLine2}</span>
-            </span>
-          </button>
+            </p>
+          </div>
 
           <nav aria-label={t.app.mainNavAria} className="flex items-center gap-6 overflow-x-auto shrink-0">
             {navItems.map((item) => {
