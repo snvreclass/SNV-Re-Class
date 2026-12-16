@@ -181,6 +181,17 @@ export interface UiDictionary {
     colSavedAt: string;
     colAction: string;
     deleteBtn: string;
+    advancedTitle: string;
+    advancedSubtitle: string;
+    exportJsonBtn: string;
+    exportingJson: string;
+    importJsonBtn: string;
+    importingJson: string;
+    exportSuccess: (count: number, filename: string) => string;
+    exportError: string;
+    importSuccess: (added: number, updated: number, skipped: number) => string;
+    importInvalidJson: string;
+    importError: string;
   };
   excel: {
     sheetName: string;
@@ -419,6 +430,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Saved at',
       colAction: 'Action',
       deleteBtn: 'Delete',
+      advancedTitle: 'Advanced options',
+      advancedSubtitle: 'Export the full local cache as a date-stamped .json snapshot or re-import a previous snapshot to reuse cached lookups.',
+      exportJsonBtn: 'Export cache (.json)',
+      exportingJson: 'Exporting...',
+      importJsonBtn: 'Import cache (.json)',
+      importingJson: 'Importing...',
+      exportSuccess: (count, filename) => `Exported ${count} cached ${count === 1 ? 'entry' : 'entries'} to ${filename}.`,
+      exportError: 'Could not export the cache snapshot.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`${total} ${total === 1 ? 'entry' : 'entries'} loaded into cache (${added} new, ${updated} updated)`];
+        if (skipped > 0) parts.push(`${skipped} skipped`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'Invalid file: please upload a valid SNV Re-Class .json cache file.',
+      importError: 'Could not import the uploaded cache file.',
     },
     excel: {
       sheetName: 'Reclassification',
@@ -659,6 +686,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Gespeichert',
       colAction: 'Aktion',
       deleteBtn: 'Löschen',
+      advancedTitle: 'Erweiterte Optionen',
+      advancedSubtitle: 'Vollständigen lokalen Cache als datierte .json-Datei exportieren oder einen früheren Export zur Wiederverwendung importieren.',
+      exportJsonBtn: 'Cache exportieren (.json)',
+      exportingJson: 'Exportiere...',
+      importJsonBtn: 'Cache importieren (.json)',
+      importingJson: 'Importiere...',
+      exportSuccess: (count, filename) => `${count} Cache-${count === 1 ? 'Eintrag' : 'Einträge'} als ${filename} exportiert.`,
+      exportError: 'Der Cache konnte nicht exportiert werden.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`${total} ${total === 1 ? 'Eintrag' : 'Einträge'} in den Cache geladen (${added} neu, ${updated} aktualisiert)`];
+        if (skipped > 0) parts.push(`${skipped} übersprungen`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'Ungültige Datei: Bitte laden Sie eine gültige SNV-Re-Class-.json-Cache-Datei hoch.',
+      importError: 'Die hochgeladene Cache-Datei konnte nicht importiert werden.',
     },
     excel: {
       sheetName: 'Reklassifikation',
@@ -899,6 +942,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Enregistré le',
       colAction: 'Action',
       deleteBtn: 'Supprimer',
+      advancedTitle: 'Options avancées',
+      advancedSubtitle: 'Exportez l’intégralité du cache local en fichier .json daté ou réimportez un export précédent pour réutiliser les résultats.',
+      exportJsonBtn: 'Exporter le cache (.json)',
+      exportingJson: 'Exportation...',
+      importJsonBtn: 'Importer un cache (.json)',
+      importingJson: 'Importation...',
+      exportSuccess: (count, filename) => `${count} ${count === 1 ? 'entrée exportée' : 'entrées exportées'} vers ${filename}.`,
+      exportError: 'Impossible d’exporter le cache local.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`${total} ${total === 1 ? 'entrée chargée' : 'entrées chargées'} dans le cache (${added} nouvelles, ${updated} mises à jour)`];
+        if (skipped > 0) parts.push(`${skipped} ignorées`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'Fichier invalide : veuillez sélectionner un fichier .json de cache SNV Re-Class valide.',
+      importError: 'Impossible d’importer le fichier de cache sélectionné.',
     },
     excel: {
       sheetName: 'Reclassification',
@@ -1139,6 +1198,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Salvato il',
       colAction: 'Azione',
       deleteBtn: 'Elimina',
+      advancedTitle: 'Opzioni avanzate',
+      advancedSubtitle: 'Esporta l’intera cache locale come file .json datato oppure reimporta un file precedente per riutilizzare le query salvate.',
+      exportJsonBtn: 'Esporta cache (.json)',
+      exportingJson: 'Esportazione...',
+      importJsonBtn: 'Importa cache (.json)',
+      importingJson: 'Importazione...',
+      exportSuccess: (count, filename) => `${count} ${count === 1 ? 'voce esportata' : 'voci esportate'} in ${filename}.`,
+      exportError: 'Impossibile esportare la cache locale.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`${total} ${total === 1 ? 'voce caricata' : 'voci caricate'} nella cache (${added} nuove, ${updated} aggiornate)`];
+        if (skipped > 0) parts.push(`${skipped} ignorate`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'File non valido: carica un file .json di cache SNV Re-Class valido.',
+      importError: 'Impossibile importare il file di cache caricato.',
     },
     excel: {
       sheetName: 'Riclassificazione',
@@ -1379,6 +1454,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Guardado',
       colAction: 'Acción',
       deleteBtn: 'Eliminar',
+      advancedTitle: 'Opciones avanzadas',
+      advancedSubtitle: 'Exporta todo el caché local en un archivo .json con la fecha de descarga o reimporta un archivo previo para reutilizarlo.',
+      exportJsonBtn: 'Descargar caché (.json)',
+      exportingJson: 'Descargando...',
+      importJsonBtn: 'Reimportar caché (.json)',
+      importingJson: 'Importando...',
+      exportSuccess: (count, filename) => `Se descargaron ${count} ${count === 1 ? 'entrada' : 'entradas'} del caché en ${filename}.`,
+      exportError: 'No se pudo descargar el archivo del caché.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`Se cargaron ${total} ${total === 1 ? 'entrada' : 'entradas'} al caché (${added} nuevas, ${updated} actualizadas)`];
+        if (skipped > 0) parts.push(`${skipped} omitidas`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'Archivo no válido: selecciona un archivo .json de caché válido de SNV Re-Class.',
+      importError: 'No se pudo importar el archivo de caché.',
     },
     excel: {
       sheetName: 'Reclasificación',
@@ -1619,6 +1710,22 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colSavedAt: 'Guardado em',
       colAction: 'Ação',
       deleteBtn: 'Eliminar',
+      advancedTitle: 'Opções avançadas',
+      advancedSubtitle: 'Exporte toda a cache local num ficheiro .json com a data de transferência ou reimporte um ficheiro anterior para reutilização.',
+      exportJsonBtn: 'Exportar cache (.json)',
+      exportingJson: 'A exportar...',
+      importJsonBtn: 'Importar cache (.json)',
+      importingJson: 'A importar...',
+      exportSuccess: (count, filename) => `Foram exportadas ${count} ${count === 1 ? 'entrada' : 'entradas'} da cache para ${filename}.`,
+      exportError: 'Não foi possível exportar o ficheiro da cache.',
+      importSuccess: (added, updated, skipped) => {
+        const total = added + updated;
+        const parts = [`${total} ${total === 1 ? 'entrada carregada' : 'entradas carregadas'} na cache (${added} novas, ${updated} atualizadas)`];
+        if (skipped > 0) parts.push(`${skipped} ignoradas`);
+        return `${parts.join(' · ')}.`;
+      },
+      importInvalidJson: 'Ficheiro inválido: carregue um ficheiro .json de cache SNV Re-Class válido.',
+      importError: 'Não foi possível importar o ficheiro de cache carregado.',
     },
     excel: {
       sheetName: 'Reclassificacao',

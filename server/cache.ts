@@ -2,9 +2,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { VariantAnnotationResult } from '../src/types.ts';
+import type { VariantAnnotationResult, VerdictCategory } from '../src/types.ts';
 
-interface CacheRecord {
+export interface CacheRecord {
   key: string;
   result: VariantAnnotationResult;
   cachedAt: string;
@@ -17,6 +17,53 @@ interface CacheFileSchema {
   misses: number;
   updatedAt: number;
   records: Record<string, CacheRecord>;
+}
+
+export interface CacheExportPayload {
+  format: 'snv-reclass-cache';
+  schemaVersion: number;
+  exportedAt: string;
+  totalEntries: number;
+  records: Record<string, CacheRecord>;
+}
+
+export interface CacheImportResult {
+  ok: boolean;
+  added: number;
+  updated: number;
+  imported: number;
+  skipped: number;
+  error?: string;
+}
+
+const VALID_VERDICT_CATEGORIES = new Set<VerdictCategory>([
+  'pathogenic',
+  'likely_pathogenic',
+  'benign',
+  'likely_benign',
+  'vus',
+  'conflicting',
+  'other',
+  'franklin',
+  'not_found',
+  'error',
+]);
+
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_IMPORT_RECORDS = 5000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeHttpsUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Persistent TTL: at least 24 hours within the same session + IP
@@ -212,6 +259,149 @@ export class ScopedVariantCache {
       fileSizeBytes,
       ttlHours: CACHE_TTL_HOURS,
       entries,
+    };
+  }
+
+  exportSnapshot(): CacheExportPayload {
+    if (this.pruneExpired()) {
+      this.persist();
+    }
+    const recordsCopy: Record<string, CacheRecord> = {};
+    for (const [k, rec] of Object.entries(this.data.records)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k)) continue;
+      recordsCopy[k] = rec;
+    }
+    return {
+      format: 'snv-reclass-cache',
+      schemaVersion: this.data.version,
+      exportedAt: new Date().toISOString(),
+      totalEntries: Object.keys(recordsCopy).length,
+      records: recordsCopy,
+    };
+  }
+
+  importSnapshot(rawPayload: unknown): CacheImportResult {
+    if (!isPlainObject(rawPayload)) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        imported: 0,
+        skipped: 0,
+        error: 'Invalid JSON file: expected an SNV Re-Class cache object.',
+      };
+    }
+
+    const isEnvelope =
+      rawPayload.format === 'snv-reclass-cache' && isPlainObject(rawPayload.records);
+    const isRawSchema =
+      typeof rawPayload.version === 'number' && isPlainObject(rawPayload.records);
+
+    if (!isEnvelope && !isRawSchema) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        imported: 0,
+        skipped: 0,
+        error: 'Invalid cache file format: missing SNV Re-Class cache header or records map.',
+      };
+    }
+
+    const incomingEntries = Object.entries(rawPayload.records as Record<string, unknown>);
+    if (incomingEntries.length > MAX_IMPORT_RECORDS) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        imported: 0,
+        skipped: 0,
+        error: `Cache file exceeds the maximum allowed limit of ${MAX_IMPORT_RECORDS} entries.`,
+      };
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (const [rawKey, rawRec] of incomingEntries) {
+      if (
+        !rawKey ||
+        rawKey.length > 250 ||
+        FORBIDDEN_OBJECT_KEYS.has(rawKey) ||
+        /[\x00-\x1f\x7f]/.test(rawKey)
+      ) {
+        skipped += 1;
+        continue;
+      }
+
+      if (!isPlainObject(rawRec) || !isPlainObject(rawRec.result)) {
+        skipped += 1;
+        continue;
+      }
+
+      const resObj = rawRec.result as Record<string, unknown>;
+      const category = resObj.category;
+      if (
+        typeof resObj.gene !== 'string' ||
+        resObj.gene.length > 64 ||
+        typeof resObj.normalizedHgvs !== 'string' ||
+        resObj.normalizedHgvs.length > 180 ||
+        typeof resObj.verdictLabelEs !== 'string' ||
+        resObj.verdictLabelEs.length > 240 ||
+        typeof resObj.foundInClinVar !== 'boolean' ||
+        typeof category !== 'string' ||
+        !VALID_VERDICT_CATEGORIES.has(category as VerdictCategory)
+      ) {
+        skipped += 1;
+        continue;
+      }
+
+      const sanitizedResult = { ...(resObj as unknown as VariantAnnotationResult) };
+      sanitizedResult.cacheKey = rawKey;
+      sanitizedResult.sourceUrl = sanitizeHttpsUrl(resObj.sourceUrl);
+      if (isPlainObject(resObj.franklinResult)) {
+        sanitizedResult.franklinResult = {
+          ...(resObj.franklinResult as unknown as NonNullable<VariantAnnotationResult['franklinResult']>),
+          franklinUrl: sanitizeHttpsUrl(resObj.franklinResult.franklinUrl) || '',
+        };
+      }
+
+      const cachedAtRaw = typeof rawRec.cachedAt === 'string' ? rawRec.cachedAt : '';
+      const cachedAt = Number.isFinite(Date.parse(cachedAtRaw)) ? cachedAtRaw : nowIso;
+      sanitizedResult.cachedAt = cachedAt;
+
+      const existed = Object.prototype.hasOwnProperty.call(this.data.records, rawKey);
+      this.data.records[rawKey] = {
+        key: rawKey,
+        result: sanitizedResult,
+        cachedAt,
+        expiresAt: nowMs + CACHE_TTL_MS,
+      };
+      if (existed) updated += 1;
+      else added += 1;
+    }
+
+    if (added + updated === 0) {
+      return {
+        ok: false,
+        added: 0,
+        updated: 0,
+        imported: 0,
+        skipped,
+        error: 'No valid cache entries were found in the uploaded JSON file.',
+      };
+    }
+
+    this.persist();
+    return {
+      ok: true,
+      added,
+      updated,
+      imported: added + updated,
+      skipped,
     };
   }
 }

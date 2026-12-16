@@ -1,9 +1,28 @@
-import React, { useEffect, useState } from 'react';
-import { RefreshCw, Trash2, Search } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  RefreshCw,
+  Trash2,
+  Search,
+  Download,
+  Upload,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronRight,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
 import type { CacheStats } from '../types';
 import { getClientSessionHeaders } from '../utils/sessionId';
 import { VerdictText } from './VerdictDisplay';
 import { localizeVerdictLabel, useLanguage } from '../i18n';
+
+function formatLocalDateStamp(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export const CacheView: React.FC = () => {
   const { lang, locale, t } = useLanguage();
@@ -11,6 +30,13 @@ export const CacheView: React.FC = () => {
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
+    null
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadCache = async () => {
     setLoading(true);
@@ -48,6 +74,115 @@ export const CacheView: React.FC = () => {
     if (resp.ok) {
       const data = (await resp.json()) as { stats: CacheStats };
       setStats(data.stats);
+      setFeedback(null);
+    }
+  };
+
+  const handleExportJson = async () => {
+    setIsExporting(true);
+    setFeedback(null);
+    try {
+      const resp = await fetch('/api/cache/export', {
+        headers: getClientSessionHeaders(),
+      });
+      if (!resp.ok) {
+        throw new Error(cT.exportError);
+      }
+      const payload = (await resp.json()) as { totalEntries?: number };
+      const filename = `snv_reclass_cache_${formatLocalDateStamp()}.json`;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      setFeedback({
+        type: 'success',
+        message: cT.exportSuccess(payload.totalEntries ?? stats?.totalEntries ?? 0, filename),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : cT.exportError,
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setIsImporting(true);
+    setFeedback(null);
+    try {
+      const text = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        setFeedback({ type: 'error', message: cT.importInvalidJson });
+        return;
+      }
+
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        !('records' in parsed) ||
+        typeof (parsed as { records?: unknown }).records !== 'object' ||
+        (parsed as { records?: unknown }).records === null
+      ) {
+        setFeedback({ type: 'error', message: cT.importInvalidJson });
+        return;
+      }
+
+      const resp = await fetch('/api/cache/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getClientSessionHeaders(),
+        },
+        body: JSON.stringify(parsed),
+      });
+
+      const data = (await resp.json()) as {
+        added?: number;
+        updated?: number;
+        skipped?: number;
+        stats?: CacheStats;
+        error?: string;
+      };
+
+      if (!resp.ok) {
+        setFeedback({
+          type: 'error',
+          message: data.error || cT.importInvalidJson,
+        });
+        return;
+      }
+
+      if (data.stats) {
+        setStats(data.stats);
+      } else {
+        await loadCache();
+      }
+      setFeedback({
+        type: 'success',
+        message: cT.importSuccess(data.added ?? 0, data.updated ?? 0, data.skipped ?? 0),
+      });
+    } catch {
+      setFeedback({ type: 'error', message: cT.importError });
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -97,6 +232,79 @@ export const CacheView: React.FC = () => {
             <span className="text-xs font-normal text-slate-400 ml-1">KB</span>
           </div>
         </div>
+      </div>
+
+      {/* Advanced Options: Full Cache JSON Export & Re-import */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((prev) => !prev)}
+          aria-expanded={showAdvanced}
+          className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors"
+        >
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+            <span className="text-xs font-semibold text-slate-800">{cT.advancedTitle}</span>
+          </div>
+          {showAdvanced ? (
+            <ChevronDown className="w-4 h-4 text-slate-400" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          )}
+        </button>
+
+        {showAdvanced && (
+          <div className="px-4 pb-4 pt-1 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-slate-500 max-w-2xl">{cT.advancedSubtitle}</p>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  disabled={isExporting || loading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#007A33] hover:bg-[#006128] disabled:bg-slate-300 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {isExporting ? cT.exportingJson : cT.exportJsonBtn}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isImporting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#007A33] bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {isImporting ? cT.importingJson : cT.importJsonBtn}
+                </button>
+              </div>
+            </div>
+
+            {feedback && (
+              <div
+                role="status"
+                className={`px-3 py-2 rounded-md border text-xs flex items-center gap-2 ${
+                  feedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {feedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                )}
+                <span>{feedback.message}</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">

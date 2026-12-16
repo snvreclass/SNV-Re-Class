@@ -84,7 +84,14 @@ When the transcript is omitted and `Gene + HGVS.c + HGVS.p` is supplied, SNV Re-
 
 ## Local cache
 
-Completed queries are automatically cached in `./snvreclass_local_cache` next to `app.R` to speed up repeat runs and stay within NCBI rate limits (maximum 3 requests/second per IP without an API key).
+Completed queries are automatically cached in `./snvreclass_local_cache` next to `app.R` (and in an isolated per-session/IP server cache in the web application) to speed up repeat runs and stay within NCBI rate limits (maximum 3 requests/second per IP without an API key).
+
+### Advanced options: Export & re-import cache (`.json`)
+
+From the **Cache → Advanced options** panel in the web application, you can back up and reuse your full local cache across sessions:
+
+- **Export full cache (`.json`)**: Click **Export cache (`.json`)** to download a complete, valid JSON snapshot of all currently cached variant records together with export metadata (`format`, `schemaVersion`, `exportedAt`, and `totalEntries`). The downloaded file automatically includes the download date in its filename (e.g. `snv_reclass_cache_YYYY-MM-DD.json`).
+- **Re-import cache (`.json`)**: Click **Import cache (`.json`)** and select a previously exported cache file. The application validates the JSON structure, merges all valid records into the active cache (refreshing their session availability), and displays a confirmation summary showing how many entries were added or updated so subsequent lookups resolve directly from cache without re-querying external APIs.
 
 ## Github open project
 

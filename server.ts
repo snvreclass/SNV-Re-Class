@@ -39,7 +39,15 @@ async function startServer() {
   const PORT = 3000;
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  const cacheImportJsonParser = express.json({ limit: '10mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/cache/import') {
+      cacheImportJsonParser(req, res, next);
+    } else {
+      defaultJsonParser(req, res, next);
+    }
+  });
   app.use('/api', (_req, res, next) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     next();
@@ -200,6 +208,33 @@ async function startServer() {
     const cache = getScopedVariantCache(getRequestCacheScopeId(req));
     const deleted = cache.delete(key);
     res.json({ deleted, stats: cache.getStats() });
+  });
+
+  // Export caller's entire isolated cache as JSON with date-stamped filename
+  app.get('/api/cache/export', (req, res) => {
+    const cache = getScopedVariantCache(getRequestCacheScopeId(req));
+    const snapshot = cache.exportSnapshot();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="snv_reclass_cache_${dateStamp}.json"`
+    );
+    res.send(JSON.stringify(snapshot, null, 2));
+  });
+
+  // Validate and merge a previously exported cache JSON into caller's isolated cache
+  app.post('/api/cache/import', (req, res) => {
+    const cache = getScopedVariantCache(getRequestCacheScopeId(req));
+    const result = cache.importSnapshot(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error || 'Invalid cache file.' });
+      return;
+    }
+    res.json({
+      ...result,
+      stats: cache.getStats(),
+    });
   });
 
   // Clear caller's isolated cache only
