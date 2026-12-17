@@ -15,20 +15,88 @@ import type {
 } from '../src/types.ts';
 import { getScopedVariantCache, resolveCacheScopeId } from './cache.ts';
 
-const queryStageStorage = new AsyncLocalStorage<(stage: QueryStage) => void>();
+export const MAX_VARIANT_EXTERNAL_MS = 600_000; // Hard 10 min cap per variant on external servers
+
+export class VariantTimeoutError extends Error {
+  readonly code = 'EXCESSIVE_TIMEOUT' as const;
+  constructor(message = 'External query exceeded the 10 min time limit.') {
+    super(message);
+    this.name = 'VariantTimeoutError';
+  }
+}
+
+interface QueryRunContext {
+  onStage?: (stage: QueryStage) => void;
+  deadlineMs?: number;
+  signal?: AbortSignal;
+}
+
+const queryStageStorage = new AsyncLocalStorage<QueryRunContext>();
 
 export function runWithQueryStageTracker<T>(
   onStage: (stage: QueryStage) => void,
-  fn: () => Promise<T>
+  fn: () => Promise<T>,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<T> {
-  return queryStageStorage.run(onStage, fn);
+  const deadlineMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? Date.now() + options.timeoutMs
+      : undefined;
+  return queryStageStorage.run({ onStage, deadlineMs, signal: options?.signal }, fn);
 }
 
 function emitQueryStage(stage: QueryStage): void {
-  const listener = queryStageStorage.getStore();
-  if (listener) {
-    listener(stage);
+  const ctx = queryStageStorage.getStore();
+  if (ctx?.onStage) {
+    ctx.onStage(stage);
   }
+}
+
+function isDeadlineExceeded(): boolean {
+  const ctx = queryStageStorage.getStore();
+  if (!ctx) return false;
+  if (ctx.signal?.aborted) return true;
+  if (ctx.deadlineMs !== undefined && Date.now() >= ctx.deadlineMs) return true;
+  return false;
+}
+
+function throwIfDeadlineExceeded(): void {
+  if (isDeadlineExceeded()) {
+    throw new VariantTimeoutError();
+  }
+}
+
+function createScopedFetchAbort(requestedTimeoutMs: number): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  throwIfDeadlineExceeded();
+  const ctx = queryStageStorage.getStore();
+  const remainingMs =
+    ctx?.deadlineMs !== undefined
+      ? Math.max(250, ctx.deadlineMs - Date.now())
+      : requestedTimeoutMs;
+  const effectiveTimeoutMs = Math.min(requestedTimeoutMs, remainingMs);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (ctx?.signal) {
+    if (ctx.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+      throw new VariantTimeoutError();
+    }
+    ctx.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (ctx?.signal) {
+        ctx.signal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
 }
 
 function emitStageForNcbiUrl(url: string): void {
@@ -111,7 +179,35 @@ const xmlParser = new XMLParser({
 // ---------------------------------------------------------------------------
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  const ctx = queryStageStorage.getStore();
+  if (!ctx || (!ctx.signal && ctx.deadlineMs === undefined)) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  if (isDeadlineExceeded()) {
+    return Promise.reject(new VariantTimeoutError());
+  }
+  const remaining =
+    ctx.deadlineMs !== undefined ? Math.max(0, ctx.deadlineMs - Date.now()) : ms;
+  const effectiveWait = Math.min(ms, remaining);
+  const willExpire = ctx.deadlineMs !== undefined && remaining <= ms;
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new VariantTimeoutError());
+    };
+    const timer = setTimeout(() => {
+      if (ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
+      if (willExpire || isDeadlineExceeded()) {
+        reject(new VariantTimeoutError());
+      } else {
+        resolve();
+      }
+    }, effectiveWait);
+    if (ctx.signal) {
+      ctx.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 class ConcurrencySemaphore {
@@ -208,20 +304,20 @@ async function throttledNcbiFetch(
   try {
     emitStageForNcbiUrl(url);
     for (let attempt = 0; attempt < 3; attempt++) {
+      throwIfDeadlineExceeded();
       await waitForNcbiSlot(effectiveDelay);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
+      const { controller, cleanup } = createScopedFetchAbort(24000);
       try {
         const resp = await fetch(fullUrl, {
           headers: { 'User-Agent': USER_AGENT, Accept: 'application/json, application/xml, text/xml' },
           signal: controller.signal,
         });
-        clearTimeout(timeout);
+        cleanup();
         if (resp.status === 429 || resp.status >= 500) {
           const waitMs = parseRetryAfterMs(
             resp.headers.get('retry-after'),
-            900 * (attempt + 1),
-            4500
+            1200 * (attempt + 1),
+            6000
           );
           if (resp.status === 429) {
             ncbiBackoffUntil = Math.max(ncbiBackoffUntil, Date.now() + waitMs);
@@ -232,13 +328,16 @@ async function throttledNcbiFetch(
           }
         }
         return resp;
-      } catch {
-        clearTimeout(timeout);
-        // On timeout/network abort, retry at most once (2 attempts total -> max ~21s instead of 48s)
-        if (attempt >= 1) {
-          throw new Error('Failed to connect to NCBI E-utilities after retry.');
+      } catch (err) {
+        cleanup();
+        if (err instanceof VariantTimeoutError || isDeadlineExceeded()) {
+          throw new VariantTimeoutError();
         }
-        await sleep(700);
+        // On timeout/network abort, retry up to 2 times (3 attempts total)
+        if (attempt >= 2) {
+          throw new Error('Failed to connect to NCBI E-utilities after retries.');
+        }
+        await sleep(1200 * (attempt + 1));
       }
     }
     throw new Error('NCBI E-utilities did not respond after retries.');
@@ -339,8 +438,8 @@ interface JsonFetchResult<T> {
 
 async function safeJsonFetchWithStatus<T>(
   url: string,
-  timeoutMs = 9000,
-  maxAttempts = 2
+  timeoutMs = 22000,
+  maxAttempts = 3
 ): Promise<JsonFetchResult<T>> {
   const hostKey = getEnsemblHostKey(url);
   let lastStatus = 0;
@@ -351,11 +450,11 @@ async function safeJsonFetchWithStatus<T>(
       emitStageForEnsemblUrl(url);
     }
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      throwIfDeadlineExceeded();
       if (hostKey) {
         await waitForEnsemblSlot(hostKey);
       }
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const { controller, cleanup } = createScopedFetchAbort(timeoutMs);
       try {
         const resp = await fetch(url, {
           headers: {
@@ -364,7 +463,7 @@ async function safeJsonFetchWithStatus<T>(
           },
           signal: controller.signal,
         });
-        clearTimeout(timeout);
+        cleanup();
         lastStatus = resp.status;
 
         if (resp.ok) {
@@ -375,8 +474,8 @@ async function safeJsonFetchWithStatus<T>(
         if (resp.status === 429 || resp.status >= 500) {
           const waitMs = parseRetryAfterMs(
             resp.headers.get('retry-after'),
-            900 * (attempt + 1),
-            4500
+            1200 * (attempt + 1),
+            6000
           );
           if (hostKey && resp.status === 429) {
             recordEnsemblBackoff(hostKey, waitMs);
@@ -390,10 +489,13 @@ async function safeJsonFetchWithStatus<T>(
 
         // Definitive client error (e.g. HTTP 400 allele mismatch or 404 not found): do not retry
         return { data: null, status: resp.status, transientError: false };
-      } catch {
-        clearTimeout(timeout);
+      } catch (err) {
+        cleanup();
+        if (err instanceof VariantTimeoutError || isDeadlineExceeded()) {
+          throw new VariantTimeoutError();
+        }
         if (attempt < maxAttempts - 1) {
-          await sleep(600 * (attempt + 1));
+          await sleep(1000 * (attempt + 1));
           continue;
         }
         return { data: null, status: lastStatus, transientError: true };
@@ -406,16 +508,16 @@ async function safeJsonFetchWithStatus<T>(
   }
 }
 
-async function safeJsonFetch<T>(url: string, timeoutMs = 9000): Promise<T | null> {
-  const res = await safeJsonFetchWithStatus<T>(url, timeoutMs);
+async function safeJsonFetch<T>(url: string, timeoutMs = 22000): Promise<T | null> {
+  const res = await safeJsonFetchWithStatus<T>(url, timeoutMs, 3);
   return res.data;
 }
 
 async function safeEnsemblPostJson<T>(
   url: string,
   payload: unknown,
-  timeoutMs = 12000,
-  maxAttempts = 2,
+  timeoutMs = 26000,
+  maxAttempts = 3,
   stageOverride?: QueryStage
 ): Promise<JsonFetchResult<T>> {
   const hostKey = getEnsemblHostKey(url) ?? 'grch38';
@@ -429,9 +531,9 @@ async function safeEnsemblPostJson<T>(
       emitStageForEnsemblUrl(url);
     }
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      throwIfDeadlineExceeded();
       await waitForEnsemblSlot(hostKey);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const { controller, cleanup } = createScopedFetchAbort(timeoutMs);
       try {
         const resp = await fetch(url, {
           method: 'POST',
@@ -443,7 +545,7 @@ async function safeEnsemblPostJson<T>(
           },
           body: JSON.stringify(payload),
         });
-        clearTimeout(timeout);
+        cleanup();
         lastStatus = resp.status;
 
         if (resp.ok) {
@@ -467,8 +569,11 @@ async function safeEnsemblPostJson<T>(
         }
 
         return { data: null, status: resp.status, transientError: false };
-      } catch {
-        clearTimeout(timeout);
+      } catch (err) {
+        cleanup();
+        if (err instanceof VariantTimeoutError || isDeadlineExceeded()) {
+          throw new VariantTimeoutError();
+        }
         if (attempt < maxAttempts - 1) {
           await sleep(600 * (attempt + 1));
           continue;
@@ -505,7 +610,7 @@ const INVALID_GENE_PLACEHOLDERS = new Set([
 export function isValidHgncSymbol(raw: string): boolean {
   const clean = raw.trim();
   if (!clean) return false;
-  if (!/^[A-Za-z][A-Za-z0-9-@]{1,23}$/.test(clean)) return false;
+  if (!/^[A-Za-z][A-Za-z0-9\-_@.]{1,31}$/.test(clean)) return false;
   if (INVALID_GENE_PLACEHOLDERS.has(clean.toUpperCase())) return false;
   return true;
 }
@@ -1295,7 +1400,7 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
   if (missing.length === 1) {
     const key = missing[0];
     const url = `${ENSEMBL_BASE}/sequence/region/human/${encodeURIComponent(key)}?content-type=application/json`;
-    const res = await safeJsonFetchWithStatus<{ seq?: string }>(url, 8000, 1);
+    const res = await safeJsonFetchWithStatus<{ seq?: string }>(url, 20000, 3);
     const seq = res.data?.seq?.trim().toUpperCase();
     if (seq) {
       genomicRegionSeqCache.set(key, seq);
@@ -1310,8 +1415,8 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
     const res = await safeEnsemblPostJson<Array<{ query?: string; seq?: string }>>(
       `${ENSEMBL_BASE}/sequence/region/human`,
       { regions: batch },
-      10000,
-      2
+      24000,
+      3
     );
     const data = res.data;
     if (Array.isArray(data) && data.length === batch.length) {
@@ -1514,6 +1619,8 @@ interface GeneTranscriptCatalog {
   refseqToEnstBase: Record<string, string>;
   allCodingGeometries: TranscriptGeometry[];
   geometryByEnstBase: Record<string, TranscriptGeometry>;
+  resolvedApprovedSymbol?: string;
+  hgncVerifiedInvalid?: boolean;
   failedReason?: string;
 }
 
@@ -1534,7 +1641,7 @@ async function fetchRefSeqListForEnst(enstId: string): Promise<string[]> {
   }
 
   const xrefUrl = `${ENSEMBL_BASE}/xrefs/id/${encodeURIComponent(baseId)}?external_db=RefSeq_mRNA;content-type=application/json`;
-  const res = await safeJsonFetchWithStatus<EnsemblXref[]>(xrefUrl, 8000);
+  const res = await safeJsonFetchWithStatus<EnsemblXref[]>(xrefUrl, 20000, 3);
   if (res.transientError) {
     return [];
   }
@@ -1634,10 +1741,167 @@ async function getGeneTranscriptCatalog(gene: string): Promise<GeneTranscriptCat
   }
 }
 
+interface HgncGeneResolution {
+  status: 'valid' | 'invalid' | 'unknown';
+  approvedSymbol?: string;
+  ensemblGeneId?: string;
+  matchedVia?: 'symbol' | 'prev_symbol' | 'alias_symbol' | 'ncbi_gene';
+}
+
+const hgncResolutionCache = new Map<string, { data: HgncGeneResolution; fetchedAt: number }>();
+const hgncResolutionInFlight = new Map<string, Promise<HgncGeneResolution>>();
+const HGNC_RESOLUTION_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+
+async function fetchHgncField(
+  field: 'symbol' | 'prev_symbol' | 'alias_symbol',
+  gene: string
+): Promise<{ ok: boolean; docs: Array<{ symbol?: string; status?: string; ensembl_gene_id?: string }> }> {
+  const url = `https://rest.genenames.org/fetch/${field}/${encodeURIComponent(gene)}`;
+  const { controller, cleanup } = createScopedFetchAbort(10000);
+  try {
+    throwIfDeadlineExceeded();
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+    });
+    cleanup();
+    if (!resp.ok) return { ok: false, docs: [] };
+    const parsed = (await resp.json()) as {
+      response?: {
+        numFound?: number;
+        docs?: Array<{ symbol?: string; status?: string; ensembl_gene_id?: string }>;
+      };
+    };
+    const docs = Array.isArray(parsed?.response?.docs) ? parsed.response.docs : [];
+    return { ok: true, docs };
+  } catch (err) {
+    cleanup();
+    if (err instanceof VariantTimeoutError || isDeadlineExceeded()) {
+      throw new VariantTimeoutError();
+    }
+    return { ok: false, docs: [] };
+  }
+}
+
+async function checkNcbiHumanGeneExists(gene: string): Promise<'found' | 'not_found' | 'unknown'> {
+  const term = `${gene}[Gene Name] AND 9606[Taxonomy ID]`;
+  const url = `${NCBI_BASE}/esearch.fcgi?db=gene&term=${encodeURIComponent(term)}&retmax=5&retmode=json`;
+  const res = await safeJsonFetchWithStatus<{ esearchresult?: { count?: string; idlist?: string[] } }>(
+    url,
+    14000,
+    2
+  );
+  if (res.transientError || !res.data?.esearchresult) {
+    return 'unknown';
+  }
+  const count = Number.parseInt(res.data.esearchresult.count || '0', 10);
+  if (Number.isFinite(count) && count > 0) return 'found';
+  return 'not_found';
+}
+
+/**
+ * Verifies a gene symbol against official HGNC (approved symbol, previous symbol, alias symbol)
+ * and NCBI Human Gene. NEVER reports 'invalid' unless BOTH HGNC (all 3 endpoints) and NCBI Gene
+ * explicitly returned HTTP 200 with zero matches.
+ */
+async function verifyAndResolveHgncGene(gene: string): Promise<HgncGeneResolution> {
+  const key = gene.trim().toUpperCase();
+  const cached = hgncResolutionCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < HGNC_RESOLUTION_TTL_MS) {
+    return cached.data;
+  }
+  const inFlight = hgncResolutionInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const task = (async (): Promise<HgncGeneResolution> => {
+    const pickBestDoc = (
+      docs: Array<{ symbol?: string; status?: string; ensembl_gene_id?: string }>
+    ) => {
+      if (docs.length === 0) return null;
+      return (
+        docs.find((d) => d.status === 'Approved' && d.ensembl_gene_id) ??
+        docs.find((d) => d.status === 'Approved') ??
+        docs.find((d) => d.ensembl_gene_id) ??
+        docs[0]
+      );
+    };
+
+    const symRes = await fetchHgncField('symbol', key);
+    const symDoc = pickBestDoc(symRes.docs);
+    if (symDoc) {
+      const out: HgncGeneResolution = {
+        status: 'valid',
+        approvedSymbol: symDoc.symbol || key,
+        ensemblGeneId: symDoc.ensembl_gene_id,
+        matchedVia: 'symbol',
+      };
+      hgncResolutionCache.set(key, { data: out, fetchedAt: Date.now() });
+      return out;
+    }
+
+    const prevRes = await fetchHgncField('prev_symbol', key);
+    const prevDoc = pickBestDoc(prevRes.docs);
+    if (prevDoc) {
+      const out: HgncGeneResolution = {
+        status: 'valid',
+        approvedSymbol: prevDoc.symbol || key,
+        ensemblGeneId: prevDoc.ensembl_gene_id,
+        matchedVia: 'prev_symbol',
+      };
+      hgncResolutionCache.set(key, { data: out, fetchedAt: Date.now() });
+      return out;
+    }
+
+    const aliasRes = await fetchHgncField('alias_symbol', key);
+    const aliasDoc = pickBestDoc(aliasRes.docs);
+    if (aliasDoc) {
+      const out: HgncGeneResolution = {
+        status: 'valid',
+        approvedSymbol: aliasDoc.symbol || key,
+        ensemblGeneId: aliasDoc.ensembl_gene_id,
+        matchedVia: 'alias_symbol',
+      };
+      hgncResolutionCache.set(key, { data: out, fetchedAt: Date.now() });
+      return out;
+    }
+
+    const ncbiCheck = await checkNcbiHumanGeneExists(key);
+    if (ncbiCheck === 'found') {
+      const out: HgncGeneResolution = {
+        status: 'valid',
+        approvedSymbol: key,
+        matchedVia: 'ncbi_gene',
+      };
+      hgncResolutionCache.set(key, { data: out, fetchedAt: Date.now() });
+      return out;
+    }
+
+    // Only mark as definitively invalid when ALL authoritative checks returned clean HTTP 200 zero-match responses
+    if (symRes.ok && prevRes.ok && aliasRes.ok && ncbiCheck === 'not_found') {
+      const out: HgncGeneResolution = { status: 'invalid' };
+      hgncResolutionCache.set(key, { data: out, fetchedAt: Date.now() });
+      return out;
+    }
+
+    return { status: 'unknown' };
+  })();
+
+  hgncResolutionInFlight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    hgncResolutionInFlight.delete(key);
+  }
+}
+
 async function fetchGeneTranscriptCatalogUncached(gene: string): Promise<GeneTranscriptCatalog> {
 
   interface EnsemblLookup {
     id?: string;
+    display_name?: string;
     seq_region_name?: string;
     start?: number;
     end?: number;
@@ -1683,14 +1947,86 @@ async function fetchGeneTranscriptCatalogUncached(gene: string): Promise<GeneTra
 
   try {
     const lookupUrl = `${ENSEMBL_BASE}/lookup/symbol/homo_sapiens/${encodeURIComponent(gene)}?expand=1;content-type=application/json`;
-    const lookupRes = await safeJsonFetchWithStatus<EnsemblLookup>(lookupUrl, 12000, 2);
-    const lookup = lookupRes.data;
+    let lookupRes = await safeJsonFetchWithStatus<EnsemblLookup>(lookupUrl, 26000, 3);
+    let lookup = lookupRes.data;
+    let resolvedApprovedSymbol: string | undefined;
+    let hgncCheck: HgncGeneResolution | null = null;
+    let hadAnyTransientError = lookupRes.transientError;
+
+    // Fallback 1: Official HGNC symbol / previous symbol / alias symbol resolution -> Ensembl ID or approved symbol
+    if (!lookup?.id && !lookupRes.transientError) {
+      hgncCheck = await verifyAndResolveHgncGene(gene);
+      if (hgncCheck.status === 'valid') {
+        resolvedApprovedSymbol = hgncCheck.approvedSymbol;
+        if (hgncCheck.ensemblGeneId) {
+          const byIdUrl = `${ENSEMBL_BASE}/lookup/id/${encodeURIComponent(hgncCheck.ensemblGeneId)}?expand=1;content-type=application/json`;
+          const byIdRes = await safeJsonFetchWithStatus<EnsemblLookup>(byIdUrl, 26000, 3);
+          if (byIdRes.transientError) hadAnyTransientError = true;
+          if (byIdRes.data?.id) {
+            lookup = byIdRes.data;
+            lookupRes = byIdRes;
+          }
+        }
+        if (
+          !lookup?.id &&
+          hgncCheck.approvedSymbol &&
+          hgncCheck.approvedSymbol.toUpperCase() !== gene.toUpperCase()
+        ) {
+          const altSymUrl = `${ENSEMBL_BASE}/lookup/symbol/homo_sapiens/${encodeURIComponent(hgncCheck.approvedSymbol)}?expand=1;content-type=application/json`;
+          const altSymRes = await safeJsonFetchWithStatus<EnsemblLookup>(altSymUrl, 26000, 3);
+          if (altSymRes.transientError) hadAnyTransientError = true;
+          if (altSymRes.data?.id) {
+            lookup = altSymRes.data;
+            lookupRes = altSymRes;
+          }
+        }
+      }
+
+      // Fallback 2: Ensembl xrefs/symbol lookup (handles synonyms, mitochondrial genes, and non-primary display names)
+      if (!lookup?.id && hgncCheck?.status !== 'invalid') {
+        const xrefUrl = `${ENSEMBL_BASE}/xrefs/symbol/homo_sapiens/${encodeURIComponent(gene)}?content-type=application/json`;
+        const xrefRes = await safeJsonFetchWithStatus<Array<{ id?: string; type?: string }>>(
+          xrefUrl,
+          20000,
+          2
+        );
+        if (xrefRes.transientError) hadAnyTransientError = true;
+        const ensgHit = Array.isArray(xrefRes.data)
+          ? xrefRes.data.find((x) => x.type === 'gene' && x.id && /^ENSG\d+/i.test(x.id))
+          : undefined;
+        if (ensgHit?.id) {
+          const byXrefIdUrl = `${ENSEMBL_BASE}/lookup/id/${encodeURIComponent(ensgHit.id)}?expand=1;content-type=application/json`;
+          const byXrefIdRes = await safeJsonFetchWithStatus<EnsemblLookup>(byXrefIdUrl, 26000, 3);
+          if (byXrefIdRes.transientError) hadAnyTransientError = true;
+          if (byXrefIdRes.data?.id) {
+            lookup = byXrefIdRes.data;
+            lookupRes = byXrefIdRes;
+          }
+        }
+      }
+    }
+
     if (!lookup?.id) {
+      if (hadAnyTransientError) {
+        return {
+          ...empty,
+          resolvedApprovedSymbol,
+          hgncVerifiedInvalid: false,
+          failedReason: `Ensembl service temporarily rate-limited while looking up gene ${gene}`,
+        };
+      }
+      if (hgncCheck?.status === 'invalid') {
+        return {
+          ...empty,
+          hgncVerifiedInvalid: true,
+          failedReason: `Confirmed invalid HGNC symbol: ${gene}`,
+        };
+      }
       return {
         ...empty,
-        failedReason: lookupRes.transientError
-          ? `Ensembl service temporarily rate-limited while looking up gene ${gene}`
-          : `Ensembl returned no gene identifier for ${gene}`,
+        resolvedApprovedSymbol,
+        hgncVerifiedInvalid: false,
+        failedReason: `Ensembl transcript catalog unavailable for ${gene}`,
       };
     }
 
@@ -1711,7 +2047,7 @@ async function fetchGeneTranscriptCatalogUncached(gene: string): Promise<GeneTra
     };
 
     const maneUrl = `${ENSEMBL_BASE}/overlap/id/${encodeURIComponent(lookup.id)}?feature=mane;content-type=application/json`;
-    const maneRes = await safeJsonFetchWithStatus<EnsemblManeOverlap[]>(maneUrl, 10000);
+    const maneRes = await safeJsonFetchWithStatus<EnsemblManeOverlap[]>(maneUrl, 22000, 3);
     const maneList = maneRes.data;
     if (Array.isArray(maneList)) {
       // Strictly filter to MANE features belonging to this gene (overlap/id also returns overlapping neighboring genes like NDE1 on MYH11)
@@ -1830,6 +2166,8 @@ async function fetchGeneTranscriptCatalogUncached(gene: string): Promise<GeneTra
       refseqToEnstBase,
       allCodingGeometries,
       geometryByEnstBase,
+      resolvedApprovedSymbol: resolvedApprovedSymbol || lookup.display_name,
+      hgncVerifiedInvalid: false,
       failedReason:
         !maneSelect && !canonicalRefseq
           ? `No MANE Select RefSeq transcript available for ${gene}`
@@ -1989,18 +2327,20 @@ function scoreTranscriptCandidate(
 async function resolveManeSelectTranscript(gene: string): Promise<{
   transcript: string;
   source: TranscriptSource;
+  hgncVerifiedInvalid?: boolean;
   failedReason?: string;
 }> {
   const catalog = await getGeneTranscriptCatalog(gene);
   if (catalog.maneSelect) {
-    return { transcript: catalog.maneSelect, source: 'MANE Select (Ensembl)' };
+    return { transcript: catalog.maneSelect, source: 'MANE Select (Ensembl)', hgncVerifiedInvalid: false };
   }
   if (catalog.canonicalRefseq) {
-    return { transcript: catalog.canonicalRefseq, source: 'Canónico (Ensembl/RefSeq)' };
+    return { transcript: catalog.canonicalRefseq, source: 'Canónico (Ensembl/RefSeq)', hgncVerifiedInvalid: false };
   }
   return {
     transcript: '',
     source: 'No resuelto',
+    hgncVerifiedInvalid: catalog.hgncVerifiedInvalid,
     failedReason: catalog.failedReason || `No MANE Select RefSeq transcript available for ${gene}`,
   };
 }
@@ -2156,7 +2496,7 @@ async function resolveWithEnsemblVep(
   const targetBase = transcript ? parseTranscriptVersion(transcript).base : '';
 
   for (const url of urls) {
-    const data = await safeJsonFetch<VepResponseItem[]>(url, includePredictors ? 11000 : 8500);
+    const data = await safeJsonFetch<VepResponseItem[]>(url, includePredictors ? 26000 : 22000);
     if (!Array.isArray(data) || data.length === 0) continue;
 
     const hit = data[0];
@@ -2191,7 +2531,7 @@ async function resolveWithEnsemblVep(
     // For intronic +/- variants on GRCh37, supplement SpliceAI delta from GRCh38 VEP while keeping GRCh37 coordinates
     if (includeSpliceAi && genomeBuild === 'GRCh37' && spliceAiMax === null) {
       const spliceUrl = `${ENSEMBL_BASE}/vep/human/hgvs/${encodeURIComponent(primaryQuery)}?content-type=application/json&canonical=1&mane=1${refseqParam}&SpliceAI=1`;
-      const spliceData = await safeJsonFetch<VepResponseItem[]>(spliceUrl, 10000);
+      const spliceData = await safeJsonFetch<VepResponseItem[]>(spliceUrl, 22000);
       const sTcs = spliceData?.[0]?.transcript_consequences ?? [];
       const sTc =
         (targetBase
@@ -2869,10 +3209,10 @@ async function postFranklinClassify(payload: {
   const releaseSem = await franklinSemaphore.acquire();
   try {
     emitQueryStage('franklin');
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      throwIfDeadlineExceeded();
       await waitForFranklinSlot();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
+      const { controller, cleanup } = createScopedFetchAbort(22000);
       try {
         const resp = await fetch(FRANKLIN_API_CLASSIFY_URL, {
           method: 'POST',
@@ -2886,12 +3226,12 @@ async function postFranklinClassify(payload: {
           },
           body: JSON.stringify(payload),
         });
-        clearTimeout(timer);
+        cleanup();
 
         if (resp.status === 429 || resp.status >= 500) {
-          const waitMs = parseRetryAfterMs(resp.headers.get('retry-after'), 1500, 4000);
+          const waitMs = parseRetryAfterMs(resp.headers.get('retry-after'), 1500 * (attempt + 1), 6000);
           franklinBackoffUntil = Math.max(franklinBackoffUntil, Date.now() + waitMs);
-          if (attempt === 0) {
+          if (attempt < 2) {
             await sleep(waitMs);
             continue;
           }
@@ -2907,9 +3247,15 @@ async function postFranklinClassify(payload: {
           return { data: null, transientError: false };
         }
         return { data, transientError: false };
-      } catch {
-        clearTimeout(timer);
-        // Timeout or connection reset: fail fast instead of stalling the batch
+      } catch (err) {
+        cleanup();
+        if (err instanceof VariantTimeoutError || isDeadlineExceeded()) {
+          throw new VariantTimeoutError();
+        }
+        if (attempt < 2) {
+          await sleep(1200 * (attempt + 1));
+          continue;
+        }
         return { data: null, transientError: true };
       }
     }
@@ -3280,12 +3626,12 @@ async function resolveTranscriptByRefNucleotide(
   requestApiKey?: string
 ): Promise<RefNucleotideTranscriptResolution> {
   const catalog = await getGeneTranscriptCatalog(gene);
-  if (catalog.failedReason?.includes('Ensembl returned no gene identifier')) {
+  if (catalog.hgncVerifiedInvalid) {
     return {
       resolvedTranscript: '',
       transcriptSource: 'No resuelto',
       proteinCheckStatus: 'not_matched',
-      proteinCheckNote: catalog.failedReason,
+      proteinCheckNote: catalog.failedReason || `Confirmed invalid HGNC symbol: ${gene}`,
       discardedTranscripts: [],
       vepCoords: null,
       hadTransientError: false,
@@ -3714,12 +4060,12 @@ async function resolveTranscriptByProteinChange(
   }
 
   const catalog = await getGeneTranscriptCatalog(gene);
-  if (catalog.failedReason?.includes('Ensembl returned no gene identifier')) {
+  if (catalog.hgncVerifiedInvalid) {
     return {
       resolvedTranscript: '',
       transcriptSource: 'No resuelto',
       proteinCheckStatus: 'not_matched',
-      proteinCheckNote: catalog.failedReason,
+      proteinCheckNote: catalog.failedReason || `Confirmed invalid HGNC symbol: ${gene}`,
       discardedTranscripts: [],
       clinvarMatch: null,
       vepCoords: null,
@@ -4286,7 +4632,7 @@ async function resolveTranscriptByProteinChange(
     const query = isGeneFallback ? `${gene}:${normalizedHgvs}` : `${cand.acc}:${normalizedHgvs}`;
     const refseqParam = isGeneFallback || /^N[MR]_/i.test(cand.acc) ? '&refseq=1' : '';
     const url = `${ENSEMBL_BASE}/vep/human/hgvs/${encodeURIComponent(query)}?content-type=application/json&hgvs=1&canonical=1&mane=1&vcf_string=1${refseqParam}`;
-    const res = await safeJsonFetchWithStatus<VepHgvsItem[]>(url, 10000);
+    const res = await safeJsonFetchWithStatus<VepHgvsItem[]>(url, 24000, 3);
     if (res.transientError) {
       hadTransientError = true;
       return null;
@@ -4943,8 +5289,8 @@ export async function prefetchGenomicWithEnsemblVepBatch(
     const res = await safeEnsemblPostJson<GenomicVepItem[]>(
       url,
       { variants: chunk.map((c) => c.vcfLine) },
-      18000,
-      2,
+      36000,
+      3,
       batchStage
     );
     const data = res.data;
@@ -4995,8 +5341,8 @@ async function resolveGenomicWithEnsemblVep(
   const res = await safeEnsemblPostJson<GenomicVepItem[]>(
     url,
     { variants: [`${chr} ${pos} . ${ref} ${alt} . . .`] },
-    10000,
-    2
+    24000,
+    3
   );
   const data = res.data;
   if (!Array.isArray(data) || data.length === 0) return null;
@@ -5158,6 +5504,72 @@ async function searchClinVarByGenomicCoords(
   }
 
   return null;
+}
+
+/**
+ * Pure cache-only lookup (ZERO external HTTP calls).
+ * Used by the bounded 3-row lookahead pipeline to resolve already-cached rows
+ * immediately ahead of the online worker frontier without touching external APIs.
+ */
+export function lookupVariantCacheOnly(params: {
+  gene: string;
+  hgvs: string;
+  transcript?: string;
+  proteinChange?: string;
+  clinvarId?: string;
+  chrom?: string;
+  pos?: string;
+  ref?: string;
+  alt?: string;
+  mode: InputMode;
+  genomeBuild?: GenomeBuild;
+  cacheScopeId?: string;
+}): VariantAnnotationResult | null {
+  const startMs = Date.now();
+  const scopedCache = getScopedVariantCache(
+    params.cacheScopeId || resolveCacheScopeId('127.0.0.1', 'default-session')
+  );
+  const genomeBuild: GenomeBuild = params.genomeBuild === 'GRCh38' ? 'GRCh38' : 'GRCh37';
+
+  let cacheKey = '';
+  if (params.mode === '1col_clinvar') {
+    const cleanId = normalizeClinvarVariationId(params.clinvarId || params.hgvs || params.gene);
+    if (!cleanId) return null;
+    cacheKey = `v15|ANY|1col_clinvar|${cleanId}`;
+  } else if (params.mode === '4col_genomic') {
+    const parsedCoords = normalizeGenomicCoords(params.chrom, params.pos, params.ref, params.alt);
+    if (!parsedCoords) return null;
+    cacheKey = `v22|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+  } else {
+    if (!isValidHgncSymbol(params.gene || '') || !isValidHgvsSyntax(params.hgvs || '')) {
+      return null;
+    }
+    const gene = normalizeGene(params.gene || '');
+    const inputTranscript = normalizeTranscript(params.transcript);
+    const inputProteinChange = normalizeProteinChange(params.proteinChange);
+    const norm = normalizeHgvs(params.hgvs || '');
+    const normalizedHgvs = norm.normalized;
+    const isThreePrimeUtr = isThreePrimeUtrHgvs(normalizedHgvs);
+    const thirdKeyPart =
+      params.mode === '3col_transcript'
+        ? inputTranscript || 'MANE'
+        : params.mode === '3col_protein'
+          ? isThreePrimeUtr
+            ? '3_PRIME_UTR'
+            : parseIntronicAnchor(normalizedHgvs) !== null
+              ? 'INTRONIC_C_ONLY'
+              : inputProteinChange || 'MANE'
+          : 'HIER_REF';
+    cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+  }
+
+  const cached = scopedCache.get(cacheKey);
+  if (!cached) return null;
+  return {
+    ...cached,
+    fromCache: true,
+    latencyMs: Date.now() - startMs,
+  };
 }
 
 export async function annotateVariant(params: {
@@ -5493,7 +5905,7 @@ export async function annotateVariant(params: {
     !isThreePrimeUtrMode &&
     (inputProteinChange || parseIntronicAnchor(normalizedHgvs) !== null)
   ) {
-    const protRes = await resolveTranscriptByProteinChange(
+    let protRes = await resolveTranscriptByProteinChange(
       gene,
       normalizedHgvs,
       inputProteinChange || 'p.0',
@@ -5501,6 +5913,21 @@ export async function annotateVariant(params: {
       useNcbiApiKey,
       requestApiKey
     );
+    // Automatically repeat full transcript resolution once when a transient timeout / rate-limit occurs
+    if (
+      protRes.proteinCheckStatus === 'not_matched' &&
+      (protRes.failFastCode === 'UNRESOLVED_TIMEOUT' || protRes.hadTransientError)
+    ) {
+      await sleep(2000);
+      protRes = await resolveTranscriptByProteinChange(
+        gene,
+        normalizedHgvs,
+        inputProteinChange || 'p.0',
+        delayMs,
+        useNcbiApiKey,
+        requestApiKey
+      );
+    }
     resolvedTranscript = protRes.resolvedTranscript;
     transcriptSource = protRes.transcriptSource;
     matchedProteinChange = protRes.matchedProteinChange;
@@ -5518,20 +5945,26 @@ export async function annotateVariant(params: {
         `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> not_matched${failFastCode ? ` [${failFastCode}]` : ''} in ${elapsedMs}ms`
       );
       const isUnknownHgnc = (protRes.proteinCheckNote || '').includes(
-        'Ensembl returned no gene identifier'
+        'Confirmed invalid HGNC symbol'
       );
+      const isTimeoutFailure =
+        protRes.failFastCode === 'UNRESOLVED_TIMEOUT' || protRes.hadTransientError;
       const isCodingProteinCheck =
         Boolean(inputProteinChange) && parseIntronicAnchor(normalizedHgvs) === null;
-      const noMatchErrEs = isUnknownHgnc
-        ? 'Símbolo HGNC no válido'
-        : isCodingProteinCheck
-          ? 'Sin coincidencia proteica'
-          : 'Sin coincidencia en tránscrito';
-      const noMatchErrEn = isUnknownHgnc
-        ? 'Invalid HGNC symbol'
-        : isCodingProteinCheck
-          ? 'No protein match'
-          : 'No transcript match';
+      const noMatchErrEs = isTimeoutFailure
+        ? 'Tiempo de espera agotado (reintentar)'
+        : isUnknownHgnc
+          ? 'Símbolo HGNC no válido'
+          : isCodingProteinCheck
+            ? 'Sin coincidencia proteica'
+            : 'Sin coincidencia en tránscrito';
+      const noMatchErrEn = isTimeoutFailure
+        ? 'Request timed out (retry)'
+        : isUnknownHgnc
+          ? 'Invalid HGNC symbol'
+          : isCodingProteinCheck
+            ? 'No protein match'
+            : 'No transcript match';
       const noMatchResult: VariantAnnotationResult = {
         cacheKey,
         gene,
@@ -5570,13 +6003,24 @@ export async function annotateVariant(params: {
     if (isThreePrimeUtrMode) {
       validationState = '3_PRIME_UTR';
     }
-    const refRes = await resolveTranscriptByRefNucleotide(
+    let refRes = await resolveTranscriptByRefNucleotide(
       gene,
       normalizedHgvs,
       delayMs,
       useNcbiApiKey,
       requestApiKey
     );
+    // Automatically repeat full reference-nucleotide resolution once on transient timeout / rate-limit
+    if (refRes.proteinCheckStatus === 'not_matched' && refRes.hadTransientError) {
+      await sleep(2000);
+      refRes = await resolveTranscriptByRefNucleotide(
+        gene,
+        normalizedHgvs,
+        delayMs,
+        useNcbiApiKey,
+        requestApiKey
+      );
+    }
     resolvedTranscript = refRes.resolvedTranscript;
     transcriptSource = refRes.transcriptSource;
     proteinCheckStatus = refRes.proteinCheckStatus;
@@ -5597,8 +6041,9 @@ export async function annotateVariant(params: {
         `[annotate] ${gene} ${normalizedHgvs} (${isThreePrimeUtrMode ? '3_PRIME_UTR' : '2col_mane'}) -> ref_not_matched in ${elapsedMs}ms`
       );
       const isUnknownHgncRef = (proteinCheckNote || '').includes(
-        'Ensembl returned no gene identifier'
+        'Confirmed invalid HGNC symbol'
       );
+      const isTimeoutRef = Boolean(refRes.hadTransientError);
       const noMatchResult: VariantAnnotationResult = {
         cacheKey,
         gene,
@@ -5612,11 +6057,20 @@ export async function annotateVariant(params: {
         proteinCheckStatus: 'not_matched',
         proteinCheckNote,
         validationState,
+        failFastCode: isTimeoutRef ? 'UNRESOLVED_TIMEOUT' : undefined,
         discardedTranscripts: refRes.discardedTranscripts,
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: isUnknownHgncRef ? 'Símbolo HGNC no válido' : 'Sin coincidencia de nucleótido ref',
-        verdictRawEn: isUnknownHgncRef ? 'Invalid HGNC symbol' : 'No reference nucleotide match',
+        verdictLabelEs: isTimeoutRef
+          ? 'Tiempo de espera agotado (reintentar)'
+          : isUnknownHgncRef
+            ? 'Símbolo HGNC no válido'
+            : 'Sin coincidencia de nucleótido ref',
+        verdictRawEn: isTimeoutRef
+          ? 'Request timed out (retry)'
+          : isUnknownHgncRef
+            ? 'Invalid HGNC symbol'
+            : 'No reference nucleotide match',
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -5871,12 +6325,12 @@ export async function annotateVariant(params: {
       notFoundEn = 'Non-existent chromosomal coordinate';
     } else {
       let unknownHgnc =
-        (maneWarning || '').includes('Ensembl returned no gene identifier') ||
-        (proteinCheckNote || '').includes('Ensembl returned no gene identifier');
+        (maneWarning || '').includes('Confirmed invalid HGNC symbol') ||
+        (proteinCheckNote || '').includes('Confirmed invalid HGNC symbol');
       if (!unknownHgnc && params.mode === '3col_transcript' && gene) {
         try {
-          const catCheck = await getGeneTranscriptCatalog(gene);
-          if (catCheck.failedReason?.includes('Ensembl returned no gene identifier')) {
+          const hgncVerify = await verifyAndResolveHgncGene(gene);
+          if (hgncVerify.status === 'invalid') {
             unknownHgnc = true;
           }
         } catch {

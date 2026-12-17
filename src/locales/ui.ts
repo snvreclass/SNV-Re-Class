@@ -47,6 +47,7 @@ export interface UiDictionary {
     filterNoneAll: (total: number) => string;
     filterSelectCondition: string;
     filterMapped: (n: number) => string;
+    filterInProgress: (n: number) => string;
     filterClinvar: (n: number) => string;
     filterFranklin: (n: number) => string;
     filterReclassified: (n: number) => string;
@@ -89,6 +90,7 @@ export interface UiDictionary {
     queryingNcbi: string;
     queryStages: Record<QueryStage, string>;
     queryError: string;
+    excessiveTimeoutError: string;
     retry: string;
     weightingShort: (label: string, b: number, lb: number, vus: number, lp: number, p: number) => string;
     criteriaPrefix: string;
@@ -200,10 +202,15 @@ export interface UiDictionary {
     exportJsonBtn: string;
     exportingJson: string;
     importJsonBtn: string;
+    replaceJsonBtn: string;
     importingJson: string;
     exportSuccess: (count: number, filename: string) => string;
     exportError: string;
-    importSuccess: (added: number, updated: number, skipped: number) => string;
+    importSuccess: (added: number, duplicates: number, skipped: number, totalEntries: number) => string;
+    replaceSuccess: (added: number, skipped: number) => string;
+    replaceConfirmTitle: string;
+    replaceConfirmDesc: string;
+    replaceConfirmBtn: string;
     importInvalidJson: string;
     importError: string;
   };
@@ -304,6 +311,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `No filter (All · ${total})`,
       filterSelectCondition: 'Select condition...',
       filterMapped: (n) => `Mapped variants (${n})`,
+      filterInProgress: (n) => `Variants being mapped (${n})`,
       filterClinvar: (n) => `ClinVar lookup (${n})`,
       filterFranklin: (n) => `Franklin lookup (${n})`,
       filterReclassified: (n) => `Reclassified variants (${n})`,
@@ -348,16 +356,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'Checking cache...',
         ensembl_catalog: 'Querying Ensembl (MANE/transcripts)...',
         ensembl_sequence: 'Querying Ensembl reference sequence...',
-        ensembl_vep_grch38: 'Querying Ensembl VEP (GRCh38)...',
-        ensembl_vep_grch37: 'Querying Ensembl VEP (GRCh37)...',
-        ensembl_vep_batch_grch38: 'Prefetching batch in Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'Prefetching batch in Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'Querying Ensembl VEP...',
+        ensembl_vep_grch37: 'Querying Ensembl VEP...',
+        ensembl_vep_batch_grch38: 'Prefetching batch in Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'Prefetching batch in Ensembl VEP...',
         ncbi_clinvar: 'Querying ClinVar (NCBI)...',
         ncbi_vcv: 'Fetching ClinVar VCV details (NCBI)...',
         ncbi_refseq: 'Querying RefSeq (NCBI)...',
         franklin: 'Querying Franklin (ACMG)...',
       },
       queryError: 'Query error',
+      excessiveTimeoutError: 'Excessive query time error (> 10 min)',
       retry: 'Retry',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Weighting: ${lbl} · B: ${b} · LB: ${lb} · VUS: ${vus} · LP: ${lp} · P: ${p} (click for details)`,
@@ -470,19 +479,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Action',
       deleteBtn: 'Delete',
       advancedTitle: 'Advanced options',
-      advancedSubtitle: 'Export the full local cache as a date-stamped .json snapshot or re-import a previous snapshot to reuse cached lookups.',
+      advancedSubtitle: 'Export the full local cache as a date-stamped .json snapshot, merge one or more snapshots into your existing cache (preserving all unique variants and removing duplicates), or replace the current cache.',
       exportJsonBtn: 'Export cache (.json)',
       exportingJson: 'Exporting...',
-      importJsonBtn: 'Import cache (.json)',
+      importJsonBtn: 'Merge cache (.json)',
+      replaceJsonBtn: 'Replace cache (.json)',
       importingJson: 'Importing...',
       exportSuccess: (count, filename) => `Exported ${count} cached ${count === 1 ? 'entry' : 'entries'} to ${filename}.`,
       exportError: 'Could not export the cache snapshot.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`${total} ${total === 1 ? 'entry' : 'entries'} loaded into cache (${added} new, ${updated} updated)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Merged into existing cache: +${added} unique ${added === 1 ? 'variant' : 'variants'} added (${totalEntries} total)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'} skipped`);
+        if (skipped > 0) parts.push(`${skipped} invalid`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Cache replaced with ${added} unique ${added === 1 ? 'variant' : 'variants'}`];
         if (skipped > 0) parts.push(`${skipped} skipped`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: 'Are you sure you want to replace the current cache?',
+      replaceConfirmDesc: 'All existing entries in the current cache will be overwritten by the uploaded .json file. Use "Merge cache (.json)" if you want to keep existing variants.',
+      replaceConfirmBtn: 'Replace cache',
       importInvalidJson: 'Invalid file: please upload a valid SNV Re-Class .json cache file.',
       importError: 'Could not import the uploaded cache file.',
     },
@@ -585,6 +603,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `Kein Filter (Alle · ${total})`,
       filterSelectCondition: 'Bedingung wählen...',
       filterMapped: (n) => `Zugeordnete Varianten (${n})`,
+      filterInProgress: (n) => `Varianten im Mapping (${n})`,
       filterClinvar: (n) => `In ClinVar abgefragt (${n})`,
       filterFranklin: (n) => `In Franklin abgefragt (${n})`,
       filterReclassified: (n) => `Reklassifizierte Varianten (${n})`,
@@ -629,16 +648,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'Prüfe Cache...',
         ensembl_catalog: 'Frage Ensembl (MANE/Transkripte) ab...',
         ensembl_sequence: 'Frage Ensembl-Referenzsequenz ab...',
-        ensembl_vep_grch38: 'Frage Ensembl VEP (GRCh38) ab...',
-        ensembl_vep_grch37: 'Frage Ensembl VEP (GRCh37) ab...',
-        ensembl_vep_batch_grch38: 'Batch-Vorabruf in Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'Batch-Vorabruf in Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'Frage Ensembl VEP ab...',
+        ensembl_vep_grch37: 'Frage Ensembl VEP ab...',
+        ensembl_vep_batch_grch38: 'Batch-Vorabruf in Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'Batch-Vorabruf in Ensembl VEP...',
         ncbi_clinvar: 'Frage ClinVar (NCBI) ab...',
         ncbi_vcv: 'Lade ClinVar-VCV-Details (NCBI)...',
         ncbi_refseq: 'Frage RefSeq (NCBI) ab...',
         franklin: 'Frage Franklin (ACMG) ab...',
       },
       queryError: 'Abfragefehler',
+      excessiveTimeoutError: 'Fehler wegen zu langer Abfragedauer (> 10 Min.)',
       retry: 'Wiederholen',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Gewichtung: ${lbl} · B: ${b} · LB: ${lb} · VUS: ${vus} · LP: ${lp} · P: ${p} (Klick für Details)`,
@@ -751,19 +771,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Aktion',
       deleteBtn: 'Löschen',
       advancedTitle: 'Erweiterte Optionen',
-      advancedSubtitle: 'Vollständigen lokalen Cache als datierte .json-Datei exportieren oder einen früheren Export zur Wiederverwendung importieren.',
+      advancedSubtitle: 'Vollständigen lokalen Cache als datierte .json-Datei exportieren, Dateien ohne Überschreiben zusammenführen (alle eindeutigen Varianten behalten, Duplikate entfernen) oder den aktuellen Cache ersetzen.',
       exportJsonBtn: 'Cache exportieren (.json)',
       exportingJson: 'Exportiere...',
-      importJsonBtn: 'Cache importieren (.json)',
+      importJsonBtn: 'Cache zusammenführen (.json)',
+      replaceJsonBtn: 'Cache ersetzen (.json)',
       importingJson: 'Importiere...',
       exportSuccess: (count, filename) => `${count} Cache-${count === 1 ? 'Eintrag' : 'Einträge'} als ${filename} exportiert.`,
       exportError: 'Der Cache konnte nicht exportiert werden.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`${total} ${total === 1 ? 'Eintrag' : 'Einträge'} in den Cache geladen (${added} neu, ${updated} aktualisiert)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Mit bestehendem Cache zusammengeführt: +${added} neue eindeutige ${added === 1 ? 'Variante' : 'Varianten'} (${totalEntries} gesamt)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'Duplikat' : 'Duplikate'} übersprungen`);
+        if (skipped > 0) parts.push(`${skipped} ungültig`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Cache ersetzt durch ${added} eindeutige ${added === 1 ? 'Variante' : 'Varianten'}`];
         if (skipped > 0) parts.push(`${skipped} übersprungen`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: 'Möchten Sie den aktuellen Cache wirklich ersetzen?',
+      replaceConfirmDesc: 'Alle vorhandenen Einträge im aktuellen Cache werden durch die hochgeladene .json-Datei ersetzt. Nutzen Sie „Cache zusammenführen (.json)“, um vorhandene Varianten zu behalten.',
+      replaceConfirmBtn: 'Cache ersetzen',
       importInvalidJson: 'Ungültige Datei: Bitte laden Sie eine gültige SNV-Re-Class-.json-Cache-Datei hoch.',
       importError: 'Die hochgeladene Cache-Datei konnte nicht importiert werden.',
     },
@@ -866,6 +895,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `Sans filtre (Tous · ${total})`,
       filterSelectCondition: 'Choisir une condition...',
       filterMapped: (n) => `Variants mappés (${n})`,
+      filterInProgress: (n) => `Variants en cours de mapping (${n})`,
       filterClinvar: (n) => `Consultés dans ClinVar (${n})`,
       filterFranklin: (n) => `Consultés dans Franklin (${n})`,
       filterReclassified: (n) => `Variants reclassifiés (${n})`,
@@ -910,16 +940,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'Vérification du cache...',
         ensembl_catalog: 'Requête Ensembl (MANE/transcrits)...',
         ensembl_sequence: 'Requête séquence de référence Ensembl...',
-        ensembl_vep_grch38: 'Requête Ensembl VEP (GRCh38)...',
-        ensembl_vep_grch37: 'Requête Ensembl VEP (GRCh37)...',
-        ensembl_vep_batch_grch38: 'Préchargement par lot Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'Préchargement par lot Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'Requête Ensembl VEP...',
+        ensembl_vep_grch37: 'Requête Ensembl VEP...',
+        ensembl_vep_batch_grch38: 'Préchargement par lot Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'Préchargement par lot Ensembl VEP...',
         ncbi_clinvar: 'Requête ClinVar (NCBI)...',
         ncbi_vcv: 'Téléchargement VCV ClinVar (NCBI)...',
         ncbi_refseq: 'Requête RefSeq (NCBI)...',
         franklin: 'Requête Franklin (ACMG)...',
       },
       queryError: 'Erreur de requête',
+      excessiveTimeoutError: 'Erreur de temps excessif (> 10 min)',
       retry: 'Réessayer',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Pondération : ${lbl} · B : ${b} · LB : ${lb} · VUS : ${vus} · LP : ${lp} · P : ${p} (cliquer pour détails)`,
@@ -1032,19 +1063,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Action',
       deleteBtn: 'Supprimer',
       advancedTitle: 'Options avancées',
-      advancedSubtitle: 'Exportez l’intégralité du cache local en fichier .json daté ou réimportez un export précédent pour réutiliser les résultats.',
+      advancedSubtitle: 'Exportez tout le cache en .json daté, fusionnez un ou plusieurs fichiers avec le cache existant (tous les variants uniques conservés, doublons supprimés) ou remplacez le cache actuel.',
       exportJsonBtn: 'Exporter le cache (.json)',
       exportingJson: 'Exportation...',
-      importJsonBtn: 'Importer un cache (.json)',
+      importJsonBtn: 'Fusionner un cache (.json)',
+      replaceJsonBtn: 'Remplacer le cache (.json)',
       importingJson: 'Importation...',
       exportSuccess: (count, filename) => `${count} ${count === 1 ? 'entrée exportée' : 'entrées exportées'} vers ${filename}.`,
       exportError: 'Impossible d’exporter le cache local.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`${total} ${total === 1 ? 'entrée chargée' : 'entrées chargées'} dans le cache (${added} nouvelles, ${updated} mises à jour)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Fusionné avec le cache existant : +${added} ${added === 1 ? 'variant unique ajouté' : 'variants uniques ajoutés'} (${totalEntries} au total)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'doublon ignoré' : 'doublons ignorés'}`);
+        if (skipped > 0) parts.push(`${skipped} invalides`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Cache remplacé par ${added} ${added === 1 ? 'variant unique' : 'variants uniques'}`];
         if (skipped > 0) parts.push(`${skipped} ignorées`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: 'Voulez-vous vraiment remplacer le cache actuel ?',
+      replaceConfirmDesc: 'Toutes les entrées existantes seront remplacées par le fichier .json sélectionné. Utilisez « Fusionner un cache (.json) » pour conserver les variants déjà présents.',
+      replaceConfirmBtn: 'Remplacer le cache',
       importInvalidJson: 'Fichier invalide : veuillez sélectionner un fichier .json de cache SNV Re-Class valide.',
       importError: 'Impossible d’importer le fichier de cache sélectionné.',
     },
@@ -1147,6 +1187,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `Nessun filtro (Tutte · ${total})`,
       filterSelectCondition: 'Seleziona condizione...',
       filterMapped: (n) => `Varianti mappate (${n})`,
+      filterInProgress: (n) => `Varianti in mapping (${n})`,
       filterClinvar: (n) => `Consultate in ClinVar (${n})`,
       filterFranklin: (n) => `Consultate in Franklin (${n})`,
       filterReclassified: (n) => `Varianti riclassificate (${n})`,
@@ -1191,16 +1232,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'Verifica cache...',
         ensembl_catalog: 'Interrogazione Ensembl (MANE/trascritti)...',
         ensembl_sequence: 'Interrogazione sequenza Ensembl...',
-        ensembl_vep_grch38: 'Interrogazione Ensembl VEP (GRCh38)...',
-        ensembl_vep_grch37: 'Interrogazione Ensembl VEP (GRCh37)...',
-        ensembl_vep_batch_grch38: 'Precaricamento batch Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'Precaricamento batch Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'Interrogazione Ensembl VEP...',
+        ensembl_vep_grch37: 'Interrogazione Ensembl VEP...',
+        ensembl_vep_batch_grch38: 'Precaricamento batch Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'Precaricamento batch Ensembl VEP...',
         ncbi_clinvar: 'Interrogazione ClinVar (NCBI)...',
         ncbi_vcv: 'Download dettagli VCV ClinVar (NCBI)...',
         ncbi_refseq: 'Interrogazione RefSeq (NCBI)...',
         franklin: 'Interrogazione Franklin (ACMG)...',
       },
       queryError: 'Errore di query',
+      excessiveTimeoutError: 'Errore per tempo eccessivo (> 10 min)',
       retry: 'Riprova',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Ponderazione: ${lbl} · B: ${b} · LB: ${lb} · VUS: ${vus} · LP: ${lp} · P: ${p} (clic per dettagli)`,
@@ -1313,19 +1355,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Azione',
       deleteBtn: 'Elimina',
       advancedTitle: 'Opzioni avanzate',
-      advancedSubtitle: 'Esporta l’intera cache locale come file .json datato oppure reimporta un file precedente per riutilizzare le query salvate.',
+      advancedSubtitle: 'Esporta tutta la cache in .json datato, unisci uno o più file alla cache esistente (mantenendo tutte le varianti uniche ed eliminando i duplicati) oppure sostituisci la cache attuale.',
       exportJsonBtn: 'Esporta cache (.json)',
       exportingJson: 'Esportazione...',
-      importJsonBtn: 'Importa cache (.json)',
+      importJsonBtn: 'Unisci cache (.json)',
+      replaceJsonBtn: 'Sostituisci cache (.json)',
       importingJson: 'Importazione...',
       exportSuccess: (count, filename) => `${count} ${count === 1 ? 'voce esportata' : 'voci esportate'} in ${filename}.`,
       exportError: 'Impossibile esportare la cache locale.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`${total} ${total === 1 ? 'voce caricata' : 'voci caricate'} nella cache (${added} nuove, ${updated} aggiornate)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Unito alla cache esistente: +${added} ${added === 1 ? 'variante unica aggiunta' : 'varianti uniche aggiunte'} (${totalEntries} totali)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'duplicato ignorato' : 'duplicati ignorati'}`);
+        if (skipped > 0) parts.push(`${skipped} non valide`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Cache sostituita con ${added} ${added === 1 ? 'variante unica' : 'varianti uniche'}`];
         if (skipped > 0) parts.push(`${skipped} ignorate`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: 'Sei sicuro di voler sostituire la cache attuale?',
+      replaceConfirmDesc: 'Tutte le voci esistenti nella cache verranno sovrascritte dal file .json caricato. Usa «Unisci cache (.json)» per mantenere le varianti già presenti.',
+      replaceConfirmBtn: 'Sostituisci cache',
       importInvalidJson: 'File non valido: carica un file .json di cache SNV Re-Class valido.',
       importError: 'Impossibile importare il file di cache caricato.',
     },
@@ -1428,6 +1479,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `Sin filtro (Todas · ${total})`,
       filterSelectCondition: 'Seleccionar condición...',
       filterMapped: (n) => `Variantes mapeadas (${n})`,
+      filterInProgress: (n) => `Variantes en mapeo (${n})`,
       filterClinvar: (n) => `Consultadas en ClinVar (${n})`,
       filterFranklin: (n) => `Consultadas en Franklin (${n})`,
       filterReclassified: (n) => `Variantes reclasificadas (${n})`,
@@ -1472,16 +1524,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'Comprobando caché...',
         ensembl_catalog: 'Consultando Ensembl (MANE/tránscritos)...',
         ensembl_sequence: 'Consultando secuencia en Ensembl...',
-        ensembl_vep_grch38: 'Consultando Ensembl VEP (GRCh38)...',
-        ensembl_vep_grch37: 'Consultando Ensembl VEP (GRCh37)...',
-        ensembl_vep_batch_grch38: 'Precargando lote en Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'Precargando lote en Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'Consultando Ensembl VEP...',
+        ensembl_vep_grch37: 'Consultando Ensembl VEP...',
+        ensembl_vep_batch_grch38: 'Precargando lote en Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'Precargando lote en Ensembl VEP...',
         ncbi_clinvar: 'Consultando ClinVar (NCBI)...',
         ncbi_vcv: 'Descargando detalle VCV (ClinVar)...',
         ncbi_refseq: 'Consultando RefSeq (NCBI)...',
         franklin: 'Consultando Franklin (ACMG)...',
       },
       queryError: 'Error de consulta',
+      excessiveTimeoutError: 'Error por tiempo excesivo (> 10 min)',
       retry: 'Reintentar',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Ponderación: ${lbl} · B: ${b} · LB: ${lb} · VUS: ${vus} · LP: ${lp} · P: ${p} (clic para detalle)`,
@@ -1594,19 +1647,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Acción',
       deleteBtn: 'Eliminar',
       advancedTitle: 'Opciones avanzadas',
-      advancedSubtitle: 'Exporta todo el caché local en un archivo .json con la fecha de descarga o reimporta un archivo previo para reutilizarlo.',
+      advancedSubtitle: 'Descarga todo el caché en .json con fecha, combina uno o varios archivos sobre el caché existente (manteniendo todas las variantes únicas y eliminando duplicados) o reemplaza el caché actual.',
       exportJsonBtn: 'Descargar caché (.json)',
       exportingJson: 'Descargando...',
-      importJsonBtn: 'Reimportar caché (.json)',
+      importJsonBtn: 'Combinar caché (.json)',
+      replaceJsonBtn: 'Reemplazar caché (.json)',
       importingJson: 'Importando...',
       exportSuccess: (count, filename) => `Se descargaron ${count} ${count === 1 ? 'entrada' : 'entradas'} del caché en ${filename}.`,
       exportError: 'No se pudo descargar el archivo del caché.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`Se cargaron ${total} ${total === 1 ? 'entrada' : 'entradas'} al caché (${added} nuevas, ${updated} actualizadas)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Combinado con el caché actual: +${added} ${added === 1 ? 'variante única añadida' : 'variantes únicas añadidas'} (${totalEntries} en total)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'duplicada omitida' : 'duplicadas omitidas'}`);
+        if (skipped > 0) parts.push(`${skipped} no válidas`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Caché reemplazado con ${added} ${added === 1 ? 'variante única' : 'variantes únicas'}`];
         if (skipped > 0) parts.push(`${skipped} omitidas`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: '¿Estás seguro de que quieres reemplazar el caché actual?',
+      replaceConfirmDesc: 'Se eliminarán las entradas actuales y se sustituirán por las del archivo .json seleccionado. Si quieres conservar las variantes que ya tienes, usa «Combinar caché (.json)».',
+      replaceConfirmBtn: 'Reemplazar caché',
       importInvalidJson: 'Archivo no válido: selecciona un archivo .json de caché válido de SNV Re-Class.',
       importError: 'No se pudo importar el archivo de caché.',
     },
@@ -1709,6 +1771,7 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       filterNoneAll: (total) => `Sem filtro (Todas · ${total})`,
       filterSelectCondition: 'Selecionar condição...',
       filterMapped: (n) => `Variantes mapeadas (${n})`,
+      filterInProgress: (n) => `Variantes em mapeamento (${n})`,
       filterClinvar: (n) => `Consultadas no ClinVar (${n})`,
       filterFranklin: (n) => `Consultadas no Franklin (${n})`,
       filterReclassified: (n) => `Variantes reclassificadas (${n})`,
@@ -1753,16 +1816,17 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
         cache: 'A verificar cache...',
         ensembl_catalog: 'A consultar Ensembl (MANE/transcritos)...',
         ensembl_sequence: 'A consultar sequência no Ensembl...',
-        ensembl_vep_grch38: 'A consultar Ensembl VEP (GRCh38)...',
-        ensembl_vep_grch37: 'A consultar Ensembl VEP (GRCh37)...',
-        ensembl_vep_batch_grch38: 'A pré-carregar lote no Ensembl VEP (GRCh38)...',
-        ensembl_vep_batch_grch37: 'A pré-carregar lote no Ensembl VEP (GRCh37)...',
+        ensembl_vep_grch38: 'A consultar Ensembl VEP...',
+        ensembl_vep_grch37: 'A consultar Ensembl VEP...',
+        ensembl_vep_batch_grch38: 'A pré-carregar lote no Ensembl VEP...',
+        ensembl_vep_batch_grch37: 'A pré-carregar lote no Ensembl VEP...',
         ncbi_clinvar: 'A consultar ClinVar (NCBI)...',
         ncbi_vcv: 'A transferir detalhe VCV (ClinVar)...',
         ncbi_refseq: 'A consultar RefSeq (NCBI)...',
         franklin: 'A consultar Franklin (ACMG)...',
       },
       queryError: 'Erro de consulta',
+      excessiveTimeoutError: 'Erro por tempo excessivo (> 10 min)',
       retry: 'Tentar novamente',
       weightingShort: (lbl, b, lb, vus, lp, p) =>
         `Ponderação: ${lbl} · B: ${b} · LB: ${lb} · VUS: ${vus} · LP: ${lp} · P: ${p} (clique para detalhes)`,
@@ -1875,19 +1939,28 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colAction: 'Ação',
       deleteBtn: 'Eliminar',
       advancedTitle: 'Opções avançadas',
-      advancedSubtitle: 'Exporte toda a cache local num ficheiro .json com a data de transferência ou reimporte um ficheiro anterior para reutilização.',
+      advancedSubtitle: 'Exporte toda a cache em .json com data, combine um ou mais ficheiros com a cache existente (mantendo todas as variantes únicas e eliminando duplicados) ou substitua a cache atual.',
       exportJsonBtn: 'Exportar cache (.json)',
       exportingJson: 'A exportar...',
-      importJsonBtn: 'Importar cache (.json)',
+      importJsonBtn: 'Combinar cache (.json)',
+      replaceJsonBtn: 'Substituir cache (.json)',
       importingJson: 'A importar...',
       exportSuccess: (count, filename) => `Foram exportadas ${count} ${count === 1 ? 'entrada' : 'entradas'} da cache para ${filename}.`,
       exportError: 'Não foi possível exportar o ficheiro da cache.',
-      importSuccess: (added, updated, skipped) => {
-        const total = added + updated;
-        const parts = [`${total} ${total === 1 ? 'entrada carregada' : 'entradas carregadas'} na cache (${added} novas, ${updated} atualizadas)`];
+      importSuccess: (added, duplicates, skipped, totalEntries) => {
+        const parts = [`Combinado com a cache atual: +${added} ${added === 1 ? 'variante única adicionada' : 'variantes únicas adicionadas'} (${totalEntries} no total)`];
+        if (duplicates > 0) parts.push(`${duplicates} ${duplicates === 1 ? 'duplicada ignorada' : 'duplicadas ignoradas'}`);
+        if (skipped > 0) parts.push(`${skipped} inválidas`);
+        return `${parts.join(' · ')}.`;
+      },
+      replaceSuccess: (added, skipped) => {
+        const parts = [`Cache substituída por ${added} ${added === 1 ? 'variante única' : 'variantes únicas'}`];
         if (skipped > 0) parts.push(`${skipped} ignoradas`);
         return `${parts.join(' · ')}.`;
       },
+      replaceConfirmTitle: 'Tem a certeza de que pretende substituir a cache atual?',
+      replaceConfirmDesc: 'Todas as entradas existentes serão substituídas pelo ficheiro .json carregado. Utilize «Combinar cache (.json)» se pretender manter as variantes atuais.',
+      replaceConfirmBtn: 'Substituir cache',
       importInvalidJson: 'Ficheiro inválido: carregue um ficheiro .json de cache SNV Re-Class válido.',
       importError: 'Não foi possível importar o ficheiro de cache carregado.',
     },

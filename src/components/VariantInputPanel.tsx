@@ -82,8 +82,11 @@ interface VariantInputPanelProps {
   progress: {
     current: number;
     total: number;
+    onlineCompleted?: number;
+    cacheHits?: number;
     activeLabel: string;
     activeStageText?: string;
+    activeLines?: Array<{ id: string; label: string; stageText?: string }>;
     startedAt: number | null;
     endedAt: number | null;
     pausedAt?: number | null;
@@ -183,13 +186,22 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
       margin: 12,
     });
 
-    setModeMenuCoords({
-      top: next.top,
-      left: next.left,
-      minWidth: Math.round(anchorRect.width),
-      maxHeight: next.maxHeight,
-      ready: true,
-    });
+    const nextMinWidth = Math.round(anchorRect.width);
+    setModeMenuCoords((prev) =>
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.minWidth === nextMinWidth &&
+      prev.maxHeight === next.maxHeight &&
+      prev.ready
+        ? prev
+        : {
+            top: next.top,
+            left: next.left,
+            minWidth: nextMinWidth,
+            maxHeight: next.maxHeight,
+            ready: true,
+          }
+    );
   }, []);
 
   useLayoutEffect(() => {
@@ -254,46 +266,69 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
     return () => window.clearInterval(timer);
   }, [isRunning]);
 
-  // Refresh estimated total and remaining time every 2 seconds instead of continuously
+  // Refresh estimated total and remaining time every 2 seconds, excluding cache-resolved variants
+  // so fast cache hits never underestimate the remaining time for external server queries.
   useEffect(() => {
     const computeEta = () => {
       const p = progressRef.current;
-      if (p.startedAt === null || p.total <= 0 || p.current <= 0) {
+      if (p.startedAt === null || p.total <= 0) {
         return { totalMs: null, remainingMs: null };
       }
       const refNow = p.endedAt ?? p.pausedAt ?? Date.now();
       const elapsed = Math.max(0, refNow - p.startedAt - (p.pausedDurationMs ?? 0));
-      const r = p.current / p.total;
-      const total = elapsed / r;
-      const remaining = Math.max(0, total - elapsed);
+      const remainingCount = Math.max(0, p.total - p.current);
+      if (remainingCount === 0 && p.current > 0) {
+        return { totalMs: elapsed, remainingMs: 0 };
+      }
+      const onlineCompleted = p.onlineCompleted ?? p.current;
+      if (onlineCompleted <= 0) {
+        return { totalMs: null, remainingMs: null };
+      }
+      const remaining = (elapsed / onlineCompleted) * remainingCount;
+      const total = elapsed + remaining;
       return { totalMs: total, remainingMs: remaining };
+    };
+
+    const applyEta = (next: { totalMs: number | null; remainingMs: number | null }) => {
+      setEtaSnapshot((prev) =>
+        prev.totalMs === next.totalMs && prev.remainingMs === next.remainingMs ? prev : next
+      );
     };
 
     if (!isRunning) {
       hasInitialEtaRef.current = false;
-      setEtaSnapshot(computeEta());
+      applyEta(computeEta());
       return;
     }
 
-    hasInitialEtaRef.current = false;
-    setEtaSnapshot({ totalMs: null, remainingMs: null });
+    const initialOnlineDone = progressRef.current.onlineCompleted ?? progressRef.current.current;
+    hasInitialEtaRef.current = initialOnlineDone > 0;
+    applyEta(computeEta());
     const etaTimer = window.setInterval(() => {
-      setEtaSnapshot(computeEta());
+      applyEta(computeEta());
     }, 2000);
     return () => window.clearInterval(etaTimer);
   }, [isRunning, progress.startedAt]);
 
-  // Populate first estimate immediately upon completing the first variant, then let the 2s timer drive updates
+  // Populate first estimate immediately upon completing the first non-cached variant, then let the 2s timer drive updates
   useEffect(() => {
     if (!isRunning || hasInitialEtaRef.current) return;
-    if (progress.startedAt !== null && progress.total > 0 && progress.current > 0) {
+    const onlineCompleted = progress.onlineCompleted ?? progress.current;
+    if (progress.startedAt !== null && progress.total > 0 && onlineCompleted > 0) {
       hasInitialEtaRef.current = true;
       const elapsed = Math.max(0, Date.now() - progress.startedAt - (progress.pausedDurationMs ?? 0));
-      const r = progress.current / progress.total;
-      const total = elapsed / r;
-      setEtaSnapshot({ totalMs: total, remainingMs: Math.max(0, total - elapsed) });
+      const remainingCount = Math.max(0, progress.total - progress.current);
+      const remaining = (elapsed / onlineCompleted) * remainingCount;
+      setEtaSnapshot({ totalMs: elapsed + remaining, remainingMs: remaining });
     }
-  }, [isRunning, progress.current, progress.total, progress.startedAt, progress.pausedDurationMs]);
+  }, [
+    isRunning,
+    progress.current,
+    progress.onlineCompleted,
+    progress.total,
+    progress.startedAt,
+    progress.pausedDurationMs,
+  ]);
 
   const showProgressStrip = progress.total > 0 && progress.startedAt !== null;
   const effectiveNowMs = progress.endedAt ?? progress.pausedAt ?? nowMs;
@@ -301,7 +336,8 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
     progress.startedAt !== null
       ? Math.max(0, effectiveNowMs - progress.startedAt - (progress.pausedDurationMs ?? 0))
       : 0;
-  const ratio = progress.total > 0 ? progress.current / progress.total : 0;
+  const ratio =
+    progress.total > 0 ? Math.min(1, Math.max(0, progress.current / progress.total)) : 0;
   const pct = Math.round(ratio * 100);
   const estimatedTotalMs = etaSnapshot.totalMs;
   const estimatedRemainingMs = etaSnapshot.remainingMs;
@@ -1710,43 +1746,43 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
         </div>
       )}
 
-      {/* Live Progress Bar with Elapsed Time, Ratio (completed/total), and Ratio-Based ETA */}
+      {/* Live Progress Bar with Fixed 4-Line Active Mappings & Non-Wrapping Timers */}
       {showProgressStrip && (
         <div className="px-4 py-3 border-t border-slate-200 bg-white space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2 text-slate-700">
-              <span className="font-mono tabular-nums font-semibold text-slate-900">
+          <div className="flex items-start justify-between gap-4 text-xs">
+            <div className="flex items-start gap-2 min-w-0 flex-1 text-slate-700">
+              <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0 leading-5">
                 {progress.current}/{progress.total} ({pct}%)
               </span>
-              <span aria-hidden="true" className="text-slate-300">
+              <span aria-hidden="true" className="text-slate-300 shrink-0 leading-5">
                 ·
               </span>
-              {isRunning ? (
-                <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
-                  <span className="font-mono truncate max-w-[260px]">
-                    {tInput.mappingActive(progress.activeLabel)}
-                  </span>
-                  {progress.activeStageText && (
-                    <>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="text-[#007A33] font-medium">
-                        {progress.activeStageText}
-                      </span>
-                    </>
-                  )}
-                </span>
-              ) : isPaused ? (
-                <span className="text-amber-700 font-medium">{tInput.mappingPaused}</span>
-              ) : progress.current >= progress.total ? (
-                <span className="text-[#007A33] font-medium">{tInput.mappingCompleted}</span>
-              ) : (
-                <span className="text-amber-700 font-medium">{tInput.mappingStopped}</span>
-              )}
+              <div className="min-w-0 flex-1 leading-5">
+                {isRunning ? (
+                  progress.activeLines && progress.activeLines.length > 0 ? (
+                    <div className="flex flex-col gap-0.5 whitespace-pre-line min-w-0">
+                      {progress.activeLines.slice(0, 4).map((line) => (
+                        <div key={line.id} className="font-mono text-slate-600 truncate">
+                          {tInput.mappingActive(line.label)}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="font-mono text-slate-600 truncate">
+                      {tInput.mappingActive(progress.activeLabel)}
+                    </div>
+                  )
+                ) : isPaused ? (
+                  <span className="text-amber-700 font-medium">{tInput.mappingPaused}</span>
+                ) : progress.current >= progress.total ? (
+                  <span className="text-[#007A33] font-medium">{tInput.mappingCompleted}</span>
+                ) : (
+                  <span className="text-amber-700 font-medium">{tInput.mappingStopped}</span>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-slate-600 font-mono tabular-nums">
+            <div className="flex items-center gap-2 text-slate-600 font-mono tabular-nums shrink-0 whitespace-nowrap leading-5">
               <span>
                 {tInput.elapsedLabel}
                 <strong className="text-slate-900">{formatDuration(elapsedMs)}</strong>

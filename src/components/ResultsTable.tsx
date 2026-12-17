@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -42,6 +42,7 @@ type ResultFilterType =
   | 'not_reclassified'
   | 'current_classification'
   | 'mapped'
+  | 'in_progress'
   | 'clinvar_source'
   | 'franklin_source'
   | 'mapping_errors';
@@ -330,6 +331,10 @@ function isMappedRow(row: AnnotatedRow): boolean {
   return row.status === 'done' && Boolean(row.result) && !isMappingErrorRow(row);
 }
 
+function isInProgressRow(row: AnnotatedRow): boolean {
+  return row.status === 'loading';
+}
+
 function isClinvarSourceRow(row: AnnotatedRow): boolean {
   return row.status === 'done' && row.result?.foundInClinVar === true;
 }
@@ -346,6 +351,7 @@ function isRuleActive(rule: FilterRule, hasConfiguredPrevVerdict: boolean): bool
     case 'not_reclassified':
       return hasConfiguredPrevVerdict;
     case 'mapped':
+    case 'in_progress':
     case 'clinvar_source':
     case 'franklin_source':
     case 'mapping_errors':
@@ -379,6 +385,8 @@ function evaluateSingleRule(
       return getExactCurrentTier(row.result) === rule.currentTier;
     case 'mapped':
       return isMappedRow(row);
+    case 'in_progress':
+      return isInProgressRow(row);
     case 'clinvar_source':
       return isClinvarSourceRow(row);
     case 'franklin_source':
@@ -503,6 +511,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     let mappingErrors = 0;
     let reclassified = 0;
     let unreclassified = 0;
+    let inProgress = 0;
     const tierCounts: Record<Exclude<CurrentClassificationTier, ''>, number> = {
       benign: 0,
       likely_benign: 0,
@@ -533,6 +542,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         reclassified += 1;
       } else if (isUnreclassifiedRow(r, extraColumnNames, prevVerdictMap)) {
         unreclassified += 1;
+      }
+
+      if (isInProgressRow(r)) {
+        inProgress += 1;
       }
 
       if (isMappingErrorRow(r)) {
@@ -572,6 +585,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       conflicting,
       franklin,
       mapped,
+      inProgress,
       clinvarSource,
       mappingErrors,
       reclassified,
@@ -640,8 +654,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     lang,
   ]);
 
+  const prevFilteredIdsKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    onFilteredRowIdsChange?.(filteredRows.map((r) => r.input.id));
+    const ids = filteredRows.map((r) => r.input.id);
+    const nextKey = ids.join('\u0001');
+    if (prevFilteredIdsKeyRef.current === nextKey) return;
+    prevFilteredIdsKeyRef.current = nextKey;
+    onFilteredRowIdsChange?.(ids);
   }, [filteredRows, onFilteredRowIdsChange]);
 
   const hasActiveFilter =
@@ -808,6 +827,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     {idx === 0 ? rT.filterNoneAll(stats.total) : rT.filterSelectCondition}
                   </option>
                   <option value="mapped">{rT.filterMapped(stats.mapped)}</option>
+                  <option value="in_progress">{rT.filterInProgress(stats.inProgress)}</option>
                   <option value="clinvar_source">{rT.filterClinvar(stats.clinvarSource)}</option>
                   <option value="franklin_source">{rT.filterFranklin(stats.franklin)}</option>
                   <option value="reclassified">{rT.filterReclassified(stats.reclassified)}</option>
@@ -1200,6 +1220,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                   label={localizeVerdictLabel(res.category, res.verdictLabelEs, lang, res)}
                                   conflictTendency={conflictWeight?.tendency}
                                 />
+                                {res.failFastCode === 'UNRESOLVED_TIMEOUT' && onRetryRow && !isRunning && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRetryRow(row.input.id)}
+                                    className="block mt-1 text-[11px] font-medium text-[#007A33] hover:underline"
+                                  >
+                                    {rT.retry}
+                                  </button>
+                                )}
                                 {res.category === 'vus' && res.vusSummary && (
                                   <p className="text-[11px] text-slate-600 mt-1 line-clamp-2 max-w-xs leading-snug">
                                     {res.vusSummary}

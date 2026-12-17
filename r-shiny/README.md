@@ -122,11 +122,11 @@ All outbound calls pass through server-side slot pacers (decoupled from network 
 
 | External API | Official limit | Server dispatch spacing | Max concurrent in-flight | Request timeout | Retry & `429` protection |
 |---|---|---|---|---|---|
-| **NCBI E-utilities** *(with API key)* | 10 req/s | `120 ms` (≤ 8.3 req/s) | `5` | `10 s` | Max 2 retries on `429`/`5xx` (1 on timeout); global `Retry-After` cooldown (≤ 4.5 s) |
-| **NCBI E-utilities** *(no API key)* | 3 req/s | `350 ms` (≤ 2.85 req/s) | `2` | `10 s` | Same global `Retry-After` cooldown; keeps traffic strictly below 3 req/s |
-| **Ensembl REST (GRCh38)** | 15 req/s | `90 ms` (≤ 11.1 req/s) | `4` | `9 s` GET / `10–18 s` POST | Max 2 attempts; covers both `GET` and `POST`; global per-host `429` cooldown (≤ 4.5 s) |
-| **Ensembl REST (GRCh37 legacy)** | 15 req/s *(slower archive)* | `120 ms` (≤ 8.3 req/s) | `2` | `9 s` GET / `10–18 s` POST | Separate host limiter so slow GRCh37 archive traffic never stalls GRCh38 requests |
-| **Franklin API** | Undocumented *(anti-abuse)* | `250 ms` (≤ 4 req/s) | `2` | `10 s` | Max 1 retry on `429`/`5xx`; global cooldown (≤ 4 s); fail-fast on timeout |
+| **NCBI E-utilities** *(with API key)* | 10 req/s | `120 ms` (≤ 8.3 req/s) | `5` | `24 s` | Up to 3 attempts on `429`/`5xx` or timeout; global `Retry-After` cooldown (≤ 6 s) |
+| **NCBI E-utilities** *(no API key)* | 3 req/s | `350 ms` (≤ 2.85 req/s) | `2` | `24 s` | Same global `Retry-After` cooldown; keeps traffic strictly below 3 req/s |
+| **Ensembl REST (GRCh38)** | 15 req/s | `90 ms` (≤ 11.1 req/s) | `4` | `20–26 s` GET / `24–36 s` POST | Up to 3 attempts per query + automatic server/client repeat on `UNRESOLVED_TIMEOUT`; global `429` cooldown (≤ 6 s) |
+| **Ensembl REST (GRCh37 legacy)** | 15 req/s *(slower archive)* | `120 ms` (≤ 8.3 req/s) | `2` | `20–26 s` GET / `24–36 s` POST | Separate host limiter so slow GRCh37 archive traffic never stalls GRCh38 requests |
+| **Franklin API** | Undocumented *(anti-abuse)* | `250 ms` (≤ 4 req/s) | `2` | `22 s` | Up to 3 attempts on `429`/`5xx` or timeout; global cooldown (≤ 6 s) |
 
 ## Local cache
 

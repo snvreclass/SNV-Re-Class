@@ -37,12 +37,17 @@ export const CacheView: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mergeInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingReplacePayload, setPendingReplacePayload] = useState<unknown | null>(null);
 
   const loadCache = async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/cache', { headers: getClientSessionHeaders() });
+      const resp = await fetch('/api/cache', {
+        headers: getClientSessionHeaders(),
+        cache: 'no-store',
+      });
       if (resp.ok) {
         const data = (await resp.json()) as CacheStats;
         setStats(data);
@@ -60,6 +65,7 @@ export const CacheView: React.FC = () => {
     const resp = await fetch(`/api/cache/entry?key=${encodeURIComponent(key)}`, {
       method: 'DELETE',
       headers: getClientSessionHeaders(),
+      cache: 'no-store',
     });
     if (resp.ok) {
       const data = (await resp.json()) as { stats: CacheStats };
@@ -74,6 +80,7 @@ export const CacheView: React.FC = () => {
     const resp = await fetch('/api/cache', {
       method: 'DELETE',
       headers: getClientSessionHeaders(),
+      cache: 'no-store',
     });
     if (resp.ok) {
       const data = (await resp.json()) as { stats: CacheStats };
@@ -88,11 +95,19 @@ export const CacheView: React.FC = () => {
     try {
       const resp = await fetch('/api/cache/export', {
         headers: getClientSessionHeaders(),
+        cache: 'no-store',
       });
       if (!resp.ok) {
         throw new Error(cT.exportError);
       }
-      const payload = (await resp.json()) as { totalEntries?: number };
+      const payload = (await resp.json()) as {
+        totalEntries?: number;
+        records?: Record<string, unknown>;
+      };
+      const exportedCount =
+        payload.records && typeof payload.records === 'object'
+          ? Object.keys(payload.records).length
+          : (payload.totalEntries ?? stats?.totalEntries ?? 0);
       const filename = `snv_reclass_cache_${formatLocalDateStamp()}.json`;
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json;charset=utf-8',
@@ -106,9 +121,10 @@ export const CacheView: React.FC = () => {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
+      void loadCache();
       setFeedback({
         type: 'success',
-        message: cT.exportSuccess(payload.totalEntries ?? stats?.totalEntries ?? 0, filename),
+        message: cT.exportSuccess(exportedCount, filename),
       });
     } catch (err) {
       setFeedback({
@@ -120,48 +136,46 @@ export const CacheView: React.FC = () => {
     }
   };
 
-  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  const parseUploadedCacheFile = async (file: File): Promise<Record<string, unknown> | null> => {
+    const text = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !('records' in parsed) ||
+      typeof (parsed as { records?: unknown }).records !== 'object' ||
+      (parsed as { records?: unknown }).records === null
+    ) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  };
 
+  const executeImportRequest = async (payload: unknown, mode: 'merge' | 'replace') => {
     setIsImporting(true);
     setFeedback(null);
     try {
-      const text = await file.text();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        setFeedback({ type: 'error', message: cT.importInvalidJson });
-        return;
-      }
-
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        Array.isArray(parsed) ||
-        !('records' in parsed) ||
-        typeof (parsed as { records?: unknown }).records !== 'object' ||
-        (parsed as { records?: unknown }).records === null
-      ) {
-        setFeedback({ type: 'error', message: cT.importInvalidJson });
-        return;
-      }
-
-      const resp = await fetch('/api/cache/import', {
+      const resp = await fetch(`/api/cache/import?mode=${mode}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...getClientSessionHeaders(),
         },
-        body: JSON.stringify(parsed),
+        cache: 'no-store',
+        body: JSON.stringify({ mode, payload }),
       });
 
       const data = (await resp.json()) as {
         added?: number;
-        updated?: number;
+        duplicates?: number;
         skipped?: number;
+        totalEntries?: number;
         stats?: CacheStats;
         error?: string;
       };
@@ -179,15 +193,123 @@ export const CacheView: React.FC = () => {
       } else {
         await loadCache();
       }
+      const totalAfter = data.stats?.totalEntries ?? data.totalEntries ?? data.added ?? 0;
       setFeedback({
         type: 'success',
-        message: cT.importSuccess(data.added ?? 0, data.updated ?? 0, data.skipped ?? 0),
+        message:
+          mode === 'replace'
+            ? cT.replaceSuccess(data.added ?? 0, data.skipped ?? 0)
+            : cT.importSuccess(
+                data.added ?? 0,
+                data.duplicates ?? 0,
+                data.skipped ?? 0,
+                totalAfter
+              ),
       });
     } catch {
       setFeedback({ type: 'error', message: cT.importError });
     } finally {
       setIsImporting(false);
     }
+  };
+
+  const handleMergeFilesChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (files.length === 0) return;
+
+    setIsImporting(true);
+    setFeedback(null);
+    let totalAdded = 0;
+    let totalDuplicates = 0;
+    let totalSkipped = 0;
+    let latestStats: CacheStats | null = null;
+    let anySucceeded = false;
+
+    try {
+      for (const file of files) {
+        const parsed = await parseUploadedCacheFile(file);
+        if (!parsed) {
+          if (files.length === 1) {
+            setFeedback({ type: 'error', message: cT.importInvalidJson });
+            return;
+          }
+          totalSkipped += 1;
+          continue;
+        }
+        const resp = await fetch('/api/cache/import?mode=merge', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getClientSessionHeaders(),
+          },
+          cache: 'no-store',
+          body: JSON.stringify({ mode: 'merge', payload: parsed }),
+        });
+        const data = (await resp.json()) as {
+          added?: number;
+          duplicates?: number;
+          skipped?: number;
+          stats?: CacheStats;
+          error?: string;
+        };
+        if (!resp.ok) {
+          if (files.length === 1) {
+            setFeedback({ type: 'error', message: data.error || cT.importInvalidJson });
+            return;
+          }
+          continue;
+        }
+        anySucceeded = true;
+        totalAdded += data.added ?? 0;
+        totalDuplicates += data.duplicates ?? 0;
+        totalSkipped += data.skipped ?? 0;
+        if (data.stats) latestStats = data.stats;
+      }
+
+      if (!anySucceeded) {
+        setFeedback({ type: 'error', message: cT.importInvalidJson });
+        return;
+      }
+
+      if (latestStats) {
+        setStats(latestStats);
+      } else {
+        await loadCache();
+      }
+      setFeedback({
+        type: 'success',
+        message: cT.importSuccess(
+          totalAdded,
+          totalDuplicates,
+          totalSkipped,
+          latestStats?.totalEntries ?? stats?.totalEntries ?? totalAdded
+        ),
+      });
+    } catch {
+      setFeedback({ type: 'error', message: cT.importError });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handleReplaceFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    const parsed = await parseUploadedCacheFile(file);
+    if (!parsed) {
+      setFeedback({ type: 'error', message: cT.importInvalidJson });
+      return;
+    }
+
+    if ((stats?.totalEntries ?? 0) > 0) {
+      setPendingReplacePayload(parsed);
+      return;
+    }
+
+    await executeImportRequest(parsed, 'replace');
   };
 
   const totalLookups = (stats?.hits ?? 0) + (stats?.misses ?? 0);
@@ -272,20 +394,37 @@ export const CacheView: React.FC = () => {
                   {isExporting ? cT.exportingJson : cT.exportJsonBtn}
                 </button>
                 <input
-                  ref={fileInputRef}
+                  ref={mergeInputRef}
                   type="file"
                   accept=".json,application/json"
-                  onChange={handleImportFileChange}
+                  multiple
+                  onChange={handleMergeFilesChange}
                   className="hidden"
                 />
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => mergeInputRef.current?.click()}
                   disabled={isImporting}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#007A33] bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {isImporting ? cT.importingJson : cT.importJsonBtn}
+                </button>
+                <input
+                  ref={replaceInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleReplaceFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => replaceInputRef.current?.click()}
+                  disabled={isImporting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {cT.replaceJsonBtn}
                 </button>
               </div>
             </div>
@@ -408,6 +547,21 @@ export const CacheView: React.FC = () => {
         onCancel={() => setConfirmClearOpen(false)}
         onConfirm={() => {
           void handleClearAll();
+        }}
+      />
+      <ConfirmDialog
+        open={pendingReplacePayload !== null}
+        title={cT.replaceConfirmTitle}
+        description={cT.replaceConfirmDesc}
+        confirmLabel={cT.replaceConfirmBtn}
+        cancelLabel={t.confirm.cancel}
+        onCancel={() => setPendingReplacePayload(null)}
+        onConfirm={() => {
+          const payloadToLoad = pendingReplacePayload;
+          setPendingReplacePayload(null);
+          if (payloadToLoad) {
+            void executeImportRequest(payloadToLoad, 'replace');
+          }
         }}
       />
     </div>

@@ -71,12 +71,19 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
       margin: 12,
     });
 
-    setCoords({
-      top: next.top,
-      left: next.left,
-      maxHeight: next.maxHeight,
-      ready: true,
-    });
+    setCoords((prev) =>
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.maxHeight === next.maxHeight &&
+      prev.ready
+        ? prev
+        : {
+            top: next.top,
+            left: next.left,
+            maxHeight: next.maxHeight,
+            ready: true,
+          }
+    );
   }, [align, placement]);
 
   useLayoutEffect(() => {
@@ -90,7 +97,14 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
   useEffect(() => {
     if (!open) return;
 
-    const handleReposition = () => updatePosition();
+    let rafId: number | null = null;
+    const handleReposition = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updatePosition();
+      });
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
@@ -118,6 +132,7 @@ export const InfoTooltip: React.FC<InfoTooltipProps> = ({
     }
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleReposition);
       window.removeEventListener('scroll', handleReposition, true);
       document.removeEventListener('keydown', handleKeyDown);

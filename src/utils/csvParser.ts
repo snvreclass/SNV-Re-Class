@@ -384,7 +384,7 @@ const INVALID_GENE_PLACEHOLDERS = new Set([
 export function isValidHgncSymbol(raw: string): boolean {
   const clean = raw.trim();
   if (!clean) return false;
-  if (!/^[A-Za-z][A-Za-z0-9-@]{1,23}$/.test(clean)) return false;
+  if (!/^[A-Za-z][A-Za-z0-9\-_@.]{1,31}$/.test(clean)) return false;
   if (INVALID_GENE_PLACEHOLDERS.has(clean.toUpperCase())) return false;
   return true;
 }

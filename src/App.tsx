@@ -102,6 +102,7 @@ function AppContent() {
     total: number;
     activeLabel: string;
     activeStageText?: string;
+    activeLines?: Array<{ id: string; label: string; stageText?: string }>;
     startedAt: number | null;
     endedAt: number | null;
     pausedAt?: number | null;
@@ -111,6 +112,7 @@ function AppContent() {
     total: 0,
     activeLabel: '',
     activeStageText: '',
+    activeLines: [],
     startedAt: null,
     endedAt: null,
     pausedAt: null,
@@ -120,8 +122,10 @@ function AppContent() {
 
   const cancelRef = useRef<boolean>(false);
   const pauseRef = useRef<boolean>(false);
-  const pauseResolverRef = useRef<(() => void) | null>(null);
+  const pauseResolversRef = useRef<Array<() => void>>([]);
   const pauseStartedAtRef = useRef<number | null>(null);
+  const activeOnlineRowsRef = useRef<Array<{ id: string; label: string }>>([]);
+  const liveStagesRef = useRef<Record<string, QueryStage>>({});
 
   // Poll live per-row external API stage while a batch or single-row retry is actively running
   useEffect(() => {
@@ -140,6 +144,7 @@ function AppContent() {
         if (!resp.ok || disposed) return;
         const data = (await resp.json()) as { stages?: Record<string, QueryStage> };
         const stages = data?.stages ?? {};
+        liveStagesRef.current = stages;
         const stageLabels = t.results.queryStages;
 
         setAnnotatedRows((prev) => {
@@ -156,31 +161,43 @@ function AppContent() {
           return changed ? next : prev;
         });
 
-        const prefetchStage = stages['__batch_prefetch__'];
-        let nextStageText = '';
-        if (prefetchStage && stageLabels[prefetchStage]) {
-          nextStageText = stageLabels[prefetchStage];
-        } else {
-          const uniqueStages = Array.from(
-            new Set(
-              Object.entries(stages)
-                .filter(([k]) => k !== '__batch_prefetch__')
-                .map(([, s]) => s)
-            )
-          );
-          if (uniqueStages.length > 0) {
-            nextStageText = uniqueStages
-              .slice(0, 2)
-              .map((s) => stageLabels[s])
-              .filter(Boolean)
-              .join(' · ');
-          }
-        }
+        if (isRunning) {
+          const prefetchStage = stages['__batch_prefetch__'];
+          const currentActiveOnline = activeOnlineRowsRef.current;
 
-        if (isRunning && nextStageText) {
-          setProgress((prev) =>
-            prev.activeStageText === nextStageText ? prev : { ...prev, activeStageText: nextStageText }
-          );
+          if (currentActiveOnline.length > 0) {
+            const nextLines = currentActiveOnline.slice(0, 4).map((entry) => {
+              const liveStage = stages[entry.id];
+              return {
+                id: entry.id,
+                label: entry.label,
+                stageText: liveStage ? stageLabels[liveStage] : stageLabels.cache,
+              };
+            });
+            setProgress((prev) => {
+              const prevLines = prev.activeLines ?? [];
+              if (
+                prevLines.length === nextLines.length &&
+                prevLines.every(
+                  (l, idx) =>
+                    l.id === nextLines[idx].id &&
+                    l.label === nextLines[idx].label &&
+                    l.stageText === nextLines[idx].stageText
+                )
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                activeLines: nextLines,
+              };
+            });
+          } else if (prefetchStage && stageLabels[prefetchStage]) {
+            const nextStageText = stageLabels[prefetchStage];
+            setProgress((prev) =>
+              prev.activeStageText === nextStageText ? prev : { ...prev, activeStageText: nextStageText }
+            );
+          }
         }
       } catch {
         // Ignore transient status polling blips
@@ -470,6 +487,44 @@ function AppContent() {
     );
   };
 
+  const MAX_VARIANT_EXTERNAL_MS = 600_000; // Hard 10 min limit per variant on external servers
+
+  const fetchCacheOnlyLookup = async (
+    input: VariantInputRow,
+    requestMode: InputMode
+  ): Promise<VariantAnnotationResult | null> => {
+    try {
+      const resp = await fetch('/api/annotate/cache-only', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getClientSessionHeaders(),
+        },
+        body: JSON.stringify({
+          gene: input.gene,
+          hgvs: input.hgvs,
+          transcript: requestMode === '3col_transcript' ? input.transcript || '' : '',
+          proteinChange: requestMode === '3col_protein' ? input.proteinChange || '' : '',
+          clinvarId: requestMode === '1col_clinvar' ? input.clinvarId || '' : '',
+          chrom: requestMode === '4col_genomic' ? input.chrom || '' : '',
+          pos: requestMode === '4col_genomic' ? input.pos || '' : '',
+          ref: requestMode === '4col_genomic' ? input.ref || '' : '',
+          alt: requestMode === '4col_genomic' ? input.alt || '' : '',
+          mode: requestMode,
+          genomeBuild,
+        }),
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { hit?: boolean; result?: unknown };
+      if (data?.hit && isValidAnnotationPayload(data.result)) {
+        return data.result;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
   const fetchAnnotationWithRetry = async (
     input: VariantInputRow,
     requestMode: InputMode
@@ -499,13 +554,29 @@ function AppContent() {
       useNcbiApiKey,
     });
 
+    const deadlineMs = Date.now() + MAX_VARIANT_EXTERNAL_MS;
+    const timeoutErrorMsg = t.results.excessiveTimeoutError;
     let lastError = t.app.unexpectedError;
+
     for (let attempt = 0; attempt < 3; attempt++) {
       if (cancelRef.current) {
         throw new Error(t.app.unexpectedError);
       }
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(timeoutErrorMsg);
+      }
+
+      const controller = new AbortController();
+      const abortTimer = window.setTimeout(() => controller.abort(), remainingMs);
       try {
-        const resp = await fetch('/api/annotate', { method: 'POST', headers, body });
+        const resp = await fetch('/api/annotate', {
+          method: 'POST',
+          headers,
+          body,
+          signal: controller.signal,
+        });
+        window.clearTimeout(abortTimer);
         const rawText = await resp.text();
         let parsed: unknown = null;
         try {
@@ -514,33 +585,65 @@ function AppContent() {
           parsed = null;
         }
 
+        const parsedErrCode =
+          parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
+            ? (parsed as { error: string }).error
+            : '';
+
+        if (resp.status === 504 || parsedErrCode === 'EXCESSIVE_TIMEOUT') {
+          throw new Error(timeoutErrorMsg);
+        }
+
         if (!resp.ok) {
-          const errMsg =
-            parsed && typeof parsed === 'object' && typeof (parsed as { error?: unknown }).error === 'string'
-              ? (parsed as { error: string }).error
-              : `HTTP ${resp.status}`;
+          const errMsg = parsedErrCode || `HTTP ${resp.status}`;
           lastError = errMsg;
+          const waitMs = 900 * (attempt + 1);
           if ((resp.status === 429 || resp.status >= 500) && attempt < 2) {
-            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            if (deadlineMs - Date.now() <= waitMs + 1000) {
+              throw new Error(timeoutErrorMsg);
+            }
+            await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
           throw new Error(errMsg);
         }
 
         if (isValidAnnotationPayload(parsed)) {
+          if (parsed.failFastCode === 'UNRESOLVED_TIMEOUT' && attempt < 2 && !cancelRef.current) {
+            const waitMs = 2000 * (attempt + 1);
+            if (deadlineMs - Date.now() <= waitMs + 1000) {
+              throw new Error(timeoutErrorMsg);
+            }
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
           return parsed;
         }
 
         // Guard against transient empty/HTML 200 responses (e.g. proxy blip or dev server reload)
         lastError = t.app.serverConnectionError;
         if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+          const waitMs = 900 * (attempt + 1);
+          if (deadlineMs - Date.now() <= waitMs + 1000) {
+            throw new Error(timeoutErrorMsg);
+          }
+          await new Promise((r) => setTimeout(r, waitMs));
           continue;
         }
       } catch (err) {
+        window.clearTimeout(abortTimer);
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        const isExplicitTimeout = err instanceof Error && err.message === timeoutErrorMsg;
+        if (isAbort || isExplicitTimeout || Date.now() >= deadlineMs) {
+          throw new Error(timeoutErrorMsg);
+        }
         lastError = err instanceof Error ? err.message : t.app.serverConnectionError;
         if (attempt < 2 && !cancelRef.current) {
-          await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+          const waitMs = 900 * (attempt + 1);
+          if (deadlineMs - Date.now() <= waitMs + 1000) {
+            throw new Error(timeoutErrorMsg);
+          }
+          await new Promise((r) => setTimeout(r, waitMs));
           continue;
         }
       }
@@ -628,8 +731,16 @@ function AppContent() {
   const waitIfPaused = async () => {
     while (pauseRef.current && !cancelRef.current) {
       await new Promise<void>((resolve) => {
-        pauseResolverRef.current = resolve;
+        pauseResolversRef.current.push(resolve);
       });
+    }
+  };
+
+  const releasePausedWorkers = () => {
+    const resolvers = pauseResolversRef.current;
+    pauseResolversRef.current = [];
+    for (const resolve of resolvers) {
+      resolve();
     }
   };
 
@@ -646,7 +757,7 @@ function AppContent() {
 
     cancelRef.current = false;
     pauseRef.current = false;
-    pauseResolverRef.current = null;
+    pauseResolversRef.current = [];
     pauseStartedAtRef.current = null;
     const batchStartedAt = Date.now();
     setRunState('running');
@@ -663,6 +774,8 @@ function AppContent() {
     }));
     setAnnotatedRows(initialRows);
     setFilteredRowIds(null);
+    activeOnlineRowsRef.current = [];
+    liveStagesRef.current = {};
     setProgress({
       current: 0,
       total: initialRows.length,
@@ -673,13 +786,14 @@ function AppContent() {
               genomeBuild === 'GRCh37' ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38'
             ]
           : t.results.queryStages.cache,
+      activeLines: [],
       startedAt: batchStartedAt,
       endedAt: null,
       pausedAt: null,
       pausedDurationMs: 0,
     });
 
-    // For genomic-coordinate batches (>1 row), batch-prefetch VEP coordinates via POST /vep/human/region in chunks of 30
+    // For genomic-coordinate batches (>1 row), batch-prefetch VEP coordinates via POST /vep/human/region in chunks of 20-30
     if (mode === '4col_genomic' && initialRows.length > 1) {
       const prefetchChunkSize = genomeBuild === 'GRCh37' ? 20 : 30;
       for (let offset = 0; offset < initialRows.length; offset += prefetchChunkSize) {
@@ -714,27 +828,152 @@ function AppContent() {
       }
     }
 
-    // Controlled batch concurrency: 4 parallel workers with NCBI API key, 2 without
-    // (server-side per-provider rate limiters & semaphores protect NCBI, Ensembl, and Franklin from saturation)
-    const workerCount = Math.min(initialRows.length, useNcbiApiKey ? 4 : 2);
-    let nextIndex = 0;
-    let completedCount = 0;
-    const inFlightLabels = new Set<string>();
+    // Controlled batch concurrency: always 4 parallel online workers against external servers
+    // (server-side per-provider rate limiters & semaphores keep NCBI, Ensembl, and Franklin within limits)
+    // Plus a strictly bounded 3-row cache-only lookahead immediately below the online frontier.
+    const workerCount = Math.min(initialRows.length, 4);
+    const MAX_CACHE_LOOKAHEAD = 3;
 
-    const updateProgressActiveLabel = () => {
-      const labels = Array.from(inFlightLabels);
-      const displayLabel =
-        labels.length === 0
-          ? ''
-          : labels.length === 1
-            ? labels[0]
-            : `${labels[0]} (+${labels.length - 1})`;
+    type RowRunState = 'pending' | 'cache_checking' | 'online_running' | 'done';
+    const rowState: RowRunState[] = new Array(initialRows.length).fill('pending');
+    const cacheChecked: boolean[] = new Array(initialRows.length).fill(false);
+    const cachePromises: Array<Promise<boolean> | null> = new Array(initialRows.length).fill(null);
+
+    let nextOnlineIdx = 0;
+    let completedCount = 0;
+    let activeCacheChecks = 0;
+
+    const advanceCursor = () => {
+      while (nextOnlineIdx < initialRows.length && rowState[nextOnlineIdx] === 'done') {
+        nextOnlineIdx += 1;
+      }
+    };
+
+    const syncProgressDisplay = () => {
+      const stageLabels = t.results.queryStages;
+      const stages = liveStagesRef.current;
+      const activeList = activeOnlineRowsRef.current;
+      const activeLines = activeList.slice(0, 4).map((entry) => {
+        const liveStage = stages[entry.id];
+        return {
+          id: entry.id,
+          label: entry.label,
+          stageText: liveStage ? stageLabels[liveStage] : stageLabels.cache,
+        };
+      });
+      const fallbackLabel = activeList[0]?.label || '';
       setProgress((prev) => ({
         ...prev,
         current: completedCount,
         total: initialRows.length,
-        activeLabel: displayLabel || prev.activeLabel,
+        activeLabel: fallbackLabel || prev.activeLabel,
+        activeLines,
       }));
+    };
+
+    const pumpCacheLookahead = () => {
+      if (bypassCache || cancelRef.current || pauseRef.current) return;
+      advanceCursor();
+      // Strictly inspect ONLY the next 3 rows immediately below the online worker frontier
+      const windowEnd = Math.min(initialRows.length, nextOnlineIdx + MAX_CACHE_LOOKAHEAD);
+
+      for (let i = nextOnlineIdx; i < windowEnd; i++) {
+        if (activeCacheChecks >= MAX_CACHE_LOOKAHEAD) break;
+        if (rowState[i] !== 'pending' || cacheChecked[i]) continue;
+
+        cacheChecked[i] = true;
+        rowState[i] = 'cache_checking';
+        activeCacheChecks += 1;
+
+        const targetRow = initialRows[i];
+        const targetRowId = targetRow.input.id;
+        setAnnotatedRows((prev) =>
+          prev.map((item) =>
+            item.input.id === targetRowId && item.status === 'pending'
+              ? { ...item, status: 'loading', activeStage: 'cache' }
+              : item
+          )
+        );
+
+        const checkPromise = (async (): Promise<boolean> => {
+          try {
+            const cachedResult = await fetchCacheOnlyLookup(targetRow.input, mode);
+            if (cancelRef.current) {
+              if (rowState[i] === 'cache_checking') {
+                rowState[i] = 'pending';
+              }
+              return false;
+            }
+            if (cachedResult) {
+              rowState[i] = 'done';
+              completedCount += 1;
+              setAnnotatedRows((prev) =>
+                prev.map((item) =>
+                  item.input.id === targetRowId
+                    ? {
+                        ...item,
+                        status: 'done',
+                        activeStage: undefined,
+                        result: cachedResult,
+                        error: undefined,
+                      }
+                    : item
+                )
+              );
+              recordHistoryEntry(cachedResult, targetRow.input, mode, i);
+              syncProgressDisplay();
+              return true;
+            }
+            // Cache miss: return row to pending queue for online workers (do NOT look past this 3-row window)
+            if (rowState[i] === 'cache_checking') {
+              rowState[i] = 'pending';
+              setAnnotatedRows((prev) =>
+                prev.map((item) =>
+                  item.input.id === targetRowId && item.status === 'loading'
+                    ? { ...item, status: 'pending', activeStage: undefined }
+                    : item
+                )
+              );
+            }
+            return false;
+          } finally {
+            activeCacheChecks = Math.max(0, activeCacheChecks - 1);
+            cachePromises[i] = null;
+            advanceCursor();
+            pumpCacheLookahead();
+          }
+        })();
+
+        cachePromises[i] = checkPromise;
+      }
+    };
+
+    const claimNextOnlineIndex = async (): Promise<number> => {
+      while (true) {
+        if (cancelRef.current) return -1;
+        advanceCursor();
+        if (nextOnlineIdx >= initialRows.length) return -1;
+
+        const candidate = nextOnlineIdx;
+        if (rowState[candidate] === 'done' || rowState[candidate] === 'online_running') {
+          nextOnlineIdx += 1;
+          continue;
+        }
+
+        if (rowState[candidate] === 'cache_checking' && cachePromises[candidate]) {
+          nextOnlineIdx += 1;
+          const hit = await cachePromises[candidate];
+          if (cancelRef.current) return -1;
+          if (hit) {
+            pumpCacheLookahead();
+            continue;
+          }
+          return candidate;
+        }
+
+        nextOnlineIdx += 1;
+        return candidate;
+      }
     };
 
     const runWorker = async () => {
@@ -742,17 +981,25 @@ function AppContent() {
         await waitIfPaused();
         if (cancelRef.current) break;
 
-        const idx = nextIndex++;
-        if (idx >= initialRows.length) break;
+        const idx = await claimNextOnlineIndex();
+        if (idx < 0 || cancelRef.current) break;
+
+        rowState[idx] = 'online_running';
+        // Immediately trigger bounded 3-row cache lookahead for the 3 rows below the new online frontier
+        pumpCacheLookahead();
 
         const row = initialRows[idx];
+        const rowId = row.input.id;
         const rowLabel = formatRowActiveLabel(row.input, mode);
-        inFlightLabels.add(rowLabel);
-        updateProgressActiveLabel();
+        activeOnlineRowsRef.current = [
+          ...activeOnlineRowsRef.current.filter((e) => e.id !== rowId),
+          { id: rowId, label: rowLabel },
+        ];
+        syncProgressDisplay();
 
         setAnnotatedRows((prev) =>
-          prev.map((item, itemIdx) =>
-            itemIdx === idx ? { ...item, status: 'loading', activeStage: 'cache' } : item
+          prev.map((item) =>
+            item.input.id === rowId ? { ...item, status: 'loading', activeStage: 'cache' } : item
           )
         );
 
@@ -760,8 +1007,8 @@ function AppContent() {
           const result = await fetchAnnotationWithRetry(row.input, mode);
 
           setAnnotatedRows((prev) =>
-            prev.map((item, itemIdx) =>
-              itemIdx === idx
+            prev.map((item) =>
+              item.input.id === rowId
                 ? { ...item, status: 'done', activeStage: undefined, result, error: undefined }
                 : item
             )
@@ -769,26 +1016,36 @@ function AppContent() {
 
           recordHistoryEntry(result, row.input, mode, idx);
         } catch (err) {
-          // Never halt batch on a single variant failure (including MANE/network issues)
+          // Never halt batch on a single variant failure (including MANE/network/3m30s timeout)
           const msg = err instanceof Error ? err.message : t.app.unexpectedError;
           setAnnotatedRows((prev) =>
-            prev.map((item, itemIdx) =>
-              itemIdx === idx
+            prev.map((item) =>
+              item.input.id === rowId
                 ? { ...item, status: 'error', activeStage: undefined, error: msg }
                 : item
             )
           );
         } finally {
-          inFlightLabels.delete(rowLabel);
+          rowState[idx] = 'done';
+          activeOnlineRowsRef.current = activeOnlineRowsRef.current.filter(
+            (e) => e.id !== row.input.id
+          );
           completedCount += 1;
-          updateProgressActiveLabel();
+          syncProgressDisplay();
         }
       }
     };
 
     if (!cancelRef.current) {
       await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      const remainingCacheChecks = cachePromises.filter((p): p is Promise<boolean> => p !== null);
+      if (remainingCacheChecks.length > 0) {
+        await Promise.all(remainingCacheChecks);
+      }
     }
+
+    activeOnlineRowsRef.current = [];
+    liveStagesRef.current = {};
 
     const now = Date.now();
     if (pauseStartedAtRef.current !== null) {
@@ -796,15 +1053,16 @@ function AppContent() {
       pauseStartedAtRef.current = null;
       setProgress((prev) => ({
         ...prev,
+        activeLines: [],
         pausedAt: null,
         pausedDurationMs: (prev.pausedDurationMs ?? 0) + extraPause,
         endedAt: now,
       }));
     } else {
-      setProgress((prev) => ({ ...prev, pausedAt: null, endedAt: now }));
+      setProgress((prev) => ({ ...prev, activeLines: [], pausedAt: null, endedAt: now }));
     }
     pauseRef.current = false;
-    pauseResolverRef.current = null;
+    releasePausedWorkers();
     setRunState('idle');
   };
 
@@ -830,9 +1088,7 @@ function AppContent() {
       pausedDurationMs: (prev.pausedDurationMs ?? 0) + extraPause,
     }));
     setRunState('running');
-    const resolver = pauseResolverRef.current;
-    pauseResolverRef.current = null;
-    resolver?.();
+    releasePausedWorkers();
   };
 
   const handleStopBatch = () => {
@@ -844,15 +1100,43 @@ function AppContent() {
     pauseStartedAtRef.current = null;
     setProgress((prev) => ({
       ...prev,
+      activeLines: [],
       pausedAt: null,
       pausedDurationMs: (prev.pausedDurationMs ?? 0) + extraPause,
       endedAt: now,
     }));
     setRunState('idle');
-    const resolver = pauseResolverRef.current;
-    pauseResolverRef.current = null;
-    resolver?.();
+    releasePausedWorkers();
   };
+
+  // Always derive progress counts strictly from finished rows (mapped + mapping errors),
+  // separating online-completed rows from cache hits so ETA excludes cache-resolved variants.
+  const effectiveProgress = useMemo(() => {
+    if (annotatedRows.length === 0) return progress;
+    let finishedCount = 0;
+    let cacheHits = 0;
+    let onlineCompleted = 0;
+    for (const row of annotatedRows) {
+      if (row.status === 'done' && Boolean(row.result)) {
+        finishedCount += 1;
+        if (row.result?.fromCache) {
+          cacheHits += 1;
+        } else {
+          onlineCompleted += 1;
+        }
+      } else if (row.status === 'error') {
+        finishedCount += 1;
+        onlineCompleted += 1;
+      }
+    }
+    return {
+      ...progress,
+      current: finishedCount,
+      total: annotatedRows.length,
+      onlineCompleted,
+      cacheHits,
+    };
+  }, [progress, annotatedRows]);
 
   const navItems: Array<{ key: ActiveView; label: string }> = [
     { key: 'annotator', label: t.app.navAnnotate },
@@ -1071,7 +1355,7 @@ function AppContent() {
               onBypassCacheChange={setBypassCache}
               isRunning={isRunning}
               isPaused={isPaused}
-              progress={progress}
+              progress={effectiveProgress}
               onRunBatch={handleRunBatch}
               onPauseBatch={handlePauseBatch}
               onResumeBatch={handleResumeBatch}

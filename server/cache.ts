@@ -27,12 +27,17 @@ export interface CacheExportPayload {
   records: Record<string, CacheRecord>;
 }
 
+export type CacheImportMode = 'merge' | 'replace';
+
 export interface CacheImportResult {
   ok: boolean;
+  mode: CacheImportMode;
   added: number;
   updated: number;
+  duplicates: number;
   imported: number;
   skipped: number;
+  totalEntries: number;
   error?: string;
 }
 
@@ -50,7 +55,7 @@ const VALID_VERDICT_CATEGORIES = new Set<VerdictCategory>([
 ]);
 
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_IMPORT_RECORDS = 5000;
+const MAX_IMPORT_RECORDS = 25000;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -87,16 +92,34 @@ function normalizeClientIp(rawIp?: string): string {
 }
 
 /**
- * Derives a strict SHA-256 cache namespace from BOTH the caller's normalized IP
- * and browser session ID. Because the IP is always bound into the hash, there is
- * zero leakage across IPs even if two clients supplied the same session header.
+ * Derives a stable SHA-256 cache namespace from the caller's high-entropy browser
+ * session ID (128-bit UUID) so proxy/NAT/IPv4-IPv6 rotation never splits or orphans
+ * a user's active cache mid-batch. Falls back to normalized IP when no session ID
+ * header is present.
  */
 export function resolveCacheScopeId(clientIp?: string, rawSessionId?: string): string {
-  const ip = normalizeClientIp(clientIp);
   const cleanSession =
     typeof rawSessionId === 'string' && SESSION_ID_REGEX.test(rawSessionId.trim())
       ? rawSessionId.trim()
-      : 'default-session';
+      : '';
+  if (cleanSession) {
+    return crypto.createHash('sha256').update(`session|${cleanSession}`).digest('hex').slice(0, 32);
+  }
+  const ip = normalizeClientIp(clientIp);
+  return crypto.createHash('sha256').update(`${ip}|default-session`).digest('hex').slice(0, 32);
+}
+
+/**
+ * Computes the legacy IP+session scope hash so existing sessions migrate seamlessly
+ * to session-only scoping without losing already-cached variants.
+ */
+export function resolveLegacyIpSessionScopeId(clientIp?: string, rawSessionId?: string): string | null {
+  const cleanSession =
+    typeof rawSessionId === 'string' && SESSION_ID_REGEX.test(rawSessionId.trim())
+      ? rawSessionId.trim()
+      : '';
+  if (!cleanSession) return null;
+  const ip = normalizeClientIp(clientIp);
   return crypto.createHash('sha256').update(`${ip}|${cleanSession}`).digest('hex').slice(0, 32);
 }
 
@@ -171,7 +194,9 @@ export class ScopedVariantCache {
         fs.mkdirSync(SCOPES_DIR, { recursive: true });
       }
       this.data.updatedAt = Date.now();
-      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), 'utf-8');
+      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
+      fs.renameSync(tmpPath, this.filePath);
     } catch {
       // Ignore write failures in read-only environments; keep in-memory cache working
     }
@@ -280,14 +305,18 @@ export class ScopedVariantCache {
     };
   }
 
-  importSnapshot(rawPayload: unknown): CacheImportResult {
+  importSnapshot(rawPayload: unknown, mode: CacheImportMode = 'merge'): CacheImportResult {
+    const currentTotal = Object.keys(this.data.records).length;
     if (!isPlainObject(rawPayload)) {
       return {
         ok: false,
+        mode,
         added: 0,
         updated: 0,
+        duplicates: 0,
         imported: 0,
         skipped: 0,
+        totalEntries: currentTotal,
         error: 'Invalid JSON file: expected an SNV Re-Class cache object.',
       };
     }
@@ -300,10 +329,13 @@ export class ScopedVariantCache {
     if (!isEnvelope && !isRawSchema) {
       return {
         ok: false,
+        mode,
         added: 0,
         updated: 0,
+        duplicates: 0,
         imported: 0,
         skipped: 0,
+        totalEntries: currentTotal,
         error: 'Invalid cache file format: missing SNV Re-Class cache header or records map.',
       };
     }
@@ -312,18 +344,22 @@ export class ScopedVariantCache {
     if (incomingEntries.length > MAX_IMPORT_RECORDS) {
       return {
         ok: false,
+        mode,
         added: 0,
         updated: 0,
+        duplicates: 0,
         imported: 0,
         skipped: 0,
+        totalEntries: currentTotal,
         error: `Cache file exceeds the maximum allowed limit of ${MAX_IMPORT_RECORDS} entries.`,
       };
     }
 
+    this.pruneExpired();
+
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    let added = 0;
-    let updated = 0;
+    const validatedIncoming: Array<{ key: string; record: CacheRecord }> = [];
     let skipped = 0;
 
     for (const [rawKey, rawRec] of incomingEntries) {
@@ -373,46 +409,123 @@ export class ScopedVariantCache {
       const cachedAt = Number.isFinite(Date.parse(cachedAtRaw)) ? cachedAtRaw : nowIso;
       sanitizedResult.cachedAt = cachedAt;
 
-      const existed = Object.prototype.hasOwnProperty.call(this.data.records, rawKey);
-      this.data.records[rawKey] = {
+      validatedIncoming.push({
         key: rawKey,
-        result: sanitizedResult,
-        cachedAt,
-        expiresAt: nowMs + CACHE_TTL_MS,
-      };
-      if (existed) updated += 1;
-      else added += 1;
+        record: {
+          key: rawKey,
+          result: sanitizedResult,
+          cachedAt,
+          expiresAt: nowMs + CACHE_TTL_MS,
+        },
+      });
     }
 
-    if (added + updated === 0) {
+    if (validatedIncoming.length === 0) {
       return {
         ok: false,
+        mode,
         added: 0,
         updated: 0,
+        duplicates: 0,
         imported: 0,
         skipped,
+        totalEntries: Object.keys(this.data.records).length,
         error: 'No valid cache entries were found in the uploaded JSON file.',
       };
     }
 
-    this.persist();
+    let added = 0;
+    let duplicates = 0;
+
+    if (mode === 'replace') {
+      const nextRecords: Record<string, CacheRecord> = {};
+      for (const item of validatedIncoming) {
+        if (Object.prototype.hasOwnProperty.call(nextRecords, item.key)) {
+          duplicates += 1;
+          continue;
+        }
+        nextRecords[item.key] = item.record;
+        added += 1;
+      }
+      this.data.records = nextRecords;
+      this.data.hits = 0;
+      this.data.misses = 0;
+    } else {
+      // Non-destructive merge: keep ALL existing unique entries untouched, deduplicate by key, add new unique variants
+      for (const item of validatedIncoming) {
+        if (Object.prototype.hasOwnProperty.call(this.data.records, item.key)) {
+          duplicates += 1;
+          continue;
+        }
+        this.data.records[item.key] = item.record;
+        added += 1;
+      }
+    }
+
+    if (added > 0 || mode === 'replace') {
+      this.persist();
+    }
+
     return {
       ok: true,
+      mode,
       added,
-      updated,
-      imported: added + updated,
+      updated: 0,
+      duplicates,
+      imported: added,
       skipped,
+      totalEntries: Object.keys(this.data.records).length,
     };
+  }
+
+  /**
+   * One-time non-destructive migration of records from a legacy IP+session scope file.
+   */
+  migrateFromLegacyScope(legacyScopeId: string): void {
+    if (!SCOPE_ID_REGEX.test(legacyScopeId)) return;
+    const legacyPath = path.resolve(SCOPES_DIR, `${legacyScopeId}.json`);
+    if (!legacyPath.startsWith(SCOPES_DIR + path.sep) || legacyPath === this.filePath) return;
+    if (!fs.existsSync(legacyPath)) return;
+
+    try {
+      const raw = fs.readFileSync(legacyPath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<CacheFileSchema>;
+      if (parsed && isPlainObject(parsed.records)) {
+        const now = Date.now();
+        let changed = false;
+        for (const [k, rec] of Object.entries(parsed.records as Record<string, CacheRecord>)) {
+          if (FORBIDDEN_OBJECT_KEYS.has(k) || !rec || !rec.result) continue;
+          const expiresAt =
+            typeof rec.expiresAt === 'number'
+              ? rec.expiresAt
+              : (Date.parse(rec.cachedAt) || 0) + CACHE_TTL_MS;
+          if (!Number.isFinite(expiresAt) || now > expiresAt) continue;
+          if (!Object.prototype.hasOwnProperty.call(this.data.records, k)) {
+            this.data.records[k] = rec;
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.persist();
+        }
+      }
+      fs.unlinkSync(legacyPath);
+    } catch {
+      // Ignore migration errors on malformed legacy files
+    }
   }
 }
 
 const activeScopeCaches = new Map<string, { cache: ScopedVariantCache; lastAccessed: number }>();
 const MAX_IN_MEMORY_SCOPES = 150;
 
-export function getScopedVariantCache(scopeId: string): ScopedVariantCache {
+export function getScopedVariantCache(scopeId: string, legacyScopeId?: string | null): ScopedVariantCache {
   const existing = activeScopeCaches.get(scopeId);
   if (existing) {
     existing.lastAccessed = Date.now();
+    if (legacyScopeId && legacyScopeId !== scopeId) {
+      existing.cache.migrateFromLegacyScope(legacyScopeId);
+    }
     return existing.cache;
   }
 
@@ -430,6 +543,9 @@ export function getScopedVariantCache(scopeId: string): ScopedVariantCache {
   }
 
   const cache = new ScopedVariantCache(scopeId);
+  if (legacyScopeId && legacyScopeId !== scopeId) {
+    cache.migrateFromLegacyScope(legacyScopeId);
+  }
   activeScopeCaches.set(scopeId, { cache, lastAccessed: Date.now() });
   return cache;
 }

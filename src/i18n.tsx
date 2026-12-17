@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { VerdictCategory, VariantAnnotationResult } from './types';
 import { UI_TRANSLATIONS, type UiDictionary } from './locales/ui';
 import { INPUT_PANEL_TRANSLATIONS, type InputPanelDictionary } from './locales/inputPanel';
@@ -48,30 +48,33 @@ function readStoredLanguage(): Language {
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<Language>(() => readStoredLanguage());
 
-  const setLang = (next: Language) => {
+  const setLang = useCallback((next: Language) => {
     setLangState(next);
     try {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
     } catch {
       // Ignore storage errors
     }
-  };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  const contextValue = useMemo<LanguageContextValue>(
+    () => ({
+      lang,
+      setLang,
+      isEn: lang === 'en',
+      locale: LOCALE_BY_LANG[lang],
+      t: UI_TRANSLATIONS[lang],
+      tInput: INPUT_PANEL_TRANSLATIONS[lang],
+    }),
+    [lang, setLang]
+  );
+
   return (
-    <LanguageContext.Provider
-      value={{
-        lang,
-        setLang,
-        isEn: lang === 'en',
-        locale: LOCALE_BY_LANG[lang],
-        t: UI_TRANSLATIONS[lang],
-        tInput: INPUT_PANEL_TRANSLATIONS[lang],
-      }}
-    >
+    <LanguageContext.Provider value={contextValue}>
       {children}
     </LanguageContext.Provider>
   );
@@ -360,11 +363,19 @@ const MAPPING_ERROR_TRANSLATIONS: Record<string, Record<Language, string>> = {
     es: 'Variante no mapeable en Ensembl/ClinVar',
     pt: 'Não mapeável no Ensembl/ClinVar',
   },
+  'Tiempo de espera agotado (reintentar)': {
+    en: 'Request timed out (retry)',
+    de: 'Zeitüberschreitung (erneut versuchen)',
+    fr: 'Délai dépassé (réessayer)',
+    it: 'Timeout scaduto (riprova)',
+    es: 'Tiempo de espera agotado (reintentar)',
+    pt: 'Tempo esgotado (tentar novamente)',
+  },
 };
 
 function inferLegacyNotFoundKey(result?: VariantAnnotationResult): string {
   if (!result) return '';
-  if ((result.proteinCheckNote || '').includes('Ensembl returned no gene identifier')) {
+  if ((result.proteinCheckNote || '').includes('Confirmed invalid HGNC symbol')) {
     return 'Símbolo HGNC no válido';
   }
   if ((result.proteinCheckNote || '').includes('ClinVar Variation ID')) {

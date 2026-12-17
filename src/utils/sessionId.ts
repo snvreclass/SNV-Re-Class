@@ -8,11 +8,12 @@ function generateSessionId(): string {
   return `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
 }
 
+let inMemoryFallbackSessionId: string | null = null;
+
 /**
- * Returns a persistent per-browser session identifier stored in localStorage.
- * Combined server-side with the caller's normalized IP address (SHA-256) so
- * cached results persist across reloads for >= 24h within the same session+IP
- * without any possibility of cross-IP leakage.
+ * Returns a persistent per-browser session identifier stored in localStorage
+ * (with an in-memory fallback if storage is restricted) so cached results
+ * persist reliably across reloads and proxy/NAT IP changes.
  */
 export function getOrCreateClientSessionId(): string {
   try {
@@ -21,14 +22,19 @@ export function getOrCreateClientSessionId(): string {
       if (!localStorage.getItem(SESSION_CREATED_KEY)) {
         localStorage.setItem(SESSION_CREATED_KEY, String(Date.now()));
       }
+      inMemoryFallbackSessionId = existing;
       return existing;
     }
-    const created = generateSessionId();
+    const created = inMemoryFallbackSessionId || generateSessionId();
+    inMemoryFallbackSessionId = created;
     localStorage.setItem(SESSION_STORAGE_KEY, created);
     localStorage.setItem(SESSION_CREATED_KEY, String(Date.now()));
     return created;
   } catch {
-    return generateSessionId();
+    if (!inMemoryFallbackSessionId) {
+      inMemoryFallbackSessionId = generateSessionId();
+    }
+    return inMemoryFallbackSessionId;
   }
 }
 
