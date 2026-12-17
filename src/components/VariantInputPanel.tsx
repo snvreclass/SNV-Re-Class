@@ -34,6 +34,7 @@ import {
   type TabularRow,
 } from '../utils/csvParser';
 import { InfoTooltip } from './InfoTooltip';
+import { ConfirmDialog } from './ConfirmDialog';
 import { computeViewportClampedPosition } from '../utils/viewportPosition';
 import { useLanguage } from '../i18n';
 
@@ -82,6 +83,7 @@ interface VariantInputPanelProps {
     current: number;
     total: number;
     activeLabel: string;
+    activeStageText?: string;
     startedAt: number | null;
     endedAt: number | null;
     pausedAt?: number | null;
@@ -537,12 +539,18 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
     });
   };
 
-  const handleClearTable = () => {
+  const [pendingConfirm, setPendingConfirm] = useState<'clear_table' | 'stop_mapping' | null>(null);
+
+  const executeClearTable = () => {
     setFileName('');
     setShowPasteBox(false);
     setShowAddColBox(false);
     setSelectedRowIds([]);
     onClearTable();
+  };
+
+  const handleClearTable = () => {
+    setPendingConfirm('clear_table');
   };
 
   return (
@@ -1573,7 +1581,7 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onStopBatch}
+                onClick={() => setPendingConfirm('stop_mapping')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-800 hover:bg-red-700 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
@@ -1714,8 +1722,20 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
                 ·
               </span>
               {isRunning ? (
-                <span className="font-mono text-slate-600 truncate max-w-[260px]">
-                  {tInput.mappingActive(progress.activeLabel)}
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
+                  <span className="font-mono truncate max-w-[260px]">
+                    {tInput.mappingActive(progress.activeLabel)}
+                  </span>
+                  {progress.activeStageText && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300">
+                        ·
+                      </span>
+                      <span className="text-[#007A33] font-medium">
+                        {progress.activeStageText}
+                      </span>
+                    </>
+                  )}
                 </span>
               ) : isPaused ? (
                 <span className="text-amber-700 font-medium">{tInput.mappingPaused}</span>
@@ -1774,6 +1794,35 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={
+          pendingConfirm === 'stop_mapping'
+            ? t.confirm.stopMappingTitle
+            : t.confirm.clearTableTitle
+        }
+        description={
+          pendingConfirm === 'stop_mapping'
+            ? t.confirm.stopMappingDesc
+            : t.confirm.clearTableDesc
+        }
+        confirmLabel={
+          pendingConfirm === 'stop_mapping'
+            ? t.confirm.stopMappingConfirm
+            : t.confirm.clearTableConfirm
+        }
+        cancelLabel={t.confirm.cancel}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          const action = pendingConfirm;
+          setPendingConfirm(null);
+          if (action === 'stop_mapping') {
+            onStopBatch();
+          } else if (action === 'clear_table') {
+            executeClearTable();
+          }
+        }}
+      />
     </section>
   );
 };

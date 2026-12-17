@@ -235,12 +235,41 @@ export async function exportResultsToExcel(
             : result.proteinCheckNote
               ? `${mismatchLabel} · ${localizeBackendNote(result.proteinCheckNote, lang)}`
               : mismatchLabel;
-        rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', sanitizeExcelText(discardedText), '', '');
+        const localizedNotMatchedVerdict = localizeVerdictLabel(
+          result.category,
+          result.verdictLabelEs,
+          lang,
+          result
+        );
+        rowValues.push(
+          sanitizeExcelText(localizedNotMatchedVerdict),
+          ...(hasFranklin ? [''] : []),
+          '',
+          '',
+          '',
+          sanitizeExcelText(discardedText),
+          '',
+          ''
+        );
         if (hasConflictOrFranklin) rowValues.push('');
         if (hasVus) rowValues.push('');
-      } else if (result.category === 'not_found' && !result.verdictLabelEs) {
-        // Invalid or unlocated HGNC/HGVS: include no clinical information
-        rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', '', '', '');
+      } else if (result.category === 'not_found') {
+        const localizedNotFoundVerdict = localizeVerdictLabel(
+          result.category,
+          result.verdictLabelEs,
+          lang,
+          result
+        );
+        rowValues.push(
+          sanitizeExcelText(localizedNotFoundVerdict),
+          ...(hasFranklin ? [''] : []),
+          '',
+          '',
+          '',
+          '',
+          '',
+          ''
+        );
         if (hasConflictOrFranklin) rowValues.push('');
         if (hasVus) rowValues.push('');
       } else {

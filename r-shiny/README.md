@@ -28,17 +28,17 @@ SNV Re-Class supports **5 variant input formats** (all 5 available in the [web a
 
 | # | Format | Required columns | Recommended batch | Assembly dependent? | Ambiguity level | Status |
 |---|---|---|---|---|---|---|
-| 1 | **3 col. — Gene + Transcript + HGVS.c** | `Gene`, `Transcript` (`NM_...` / `ENST...`), `HGVSc_Change` | ≤ 300 / batch | No | None | **Optimal · Recommended** |
-| 2 | **1 col. — ClinVar ID** | `ClinVar_ID` (Variation ID, `VCV...`, or ClinVar URL) | ≤ 300 / batch | No | None | **Optimal · Recommended** |
-| 3 | **Genomic coordinates (1 or 4 col.)** | `Coordinate` (`chr17-41215948-G-A`) or `Chromosome`, `Position`, `Ref`, `Alt` | ≤ 300 / batch | **Yes** (`GRCh37` / `GRCh38`) | Low *(if build matches)* | **Recommended** |
-| 4 | **3 col. — Gene + HGVS.c + HGVS.p** | `Gene_HGNC`, `HGVS_c`, `HGVS_p` | ≤ 150 / batch | No | Low *(protein/splice verified)* | **Recommended fallback** |
-| 5 | **2 col. — Gene + HGVS.c** | `Gene_HGNC`, `HGVS_c` | ≤ 250 / batch | No | **High (isoform ambiguity)** | **Ambiguous · Last resort** |
+| 1 | **3 col. — Gene + Transcript + HGVS.c** | `Gene`, `Transcript` (`NM_...` / `ENST...`), `HGVSc_Change` | ≤ 1000 / batch | No | None | **Optimal · Recommended** |
+| 2 | **1 col. — ClinVar ID** | `ClinVar_ID` (Variation ID, `VCV...`, or ClinVar URL) | ≤ 1000 / batch | No | None | **Optimal · Recommended** |
+| 3 | **VCF format: Chr. + Pos. + Ref. + Alt. (1 or 4 col.)** | `Coordinate` (`chr17-41215948-G-A`) or `Chromosome`, `Position`, `Ref`, `Alt` | ≤ 1000 / batch | **Yes** (`GRCh37` / `GRCh38`) | Low *(if build matches)* | **Recommended** |
+| 4 | **3 col. — Gene + HGVS.c + HGVS.p** | `Gene_HGNC`, `HGVS_c`, `HGVS_p` | ≤ 500 / batch | No | Low *(protein/splice verified)* | **Recommended fallback** |
+| 5 | **2 col. — Gene + HGVS.c** | `Gene_HGNC`, `HGVS_c` | ≤ 500 / batch | No | **High (isoform ambiguity)** | **Ambiguous · Last resort** |
 
 ### Recommended formats (unambiguous)
 
 - **3 columns with Transcript (`Gene`, `Transcript`, `HGVS.c`)**: Fastest and most accurate HGVS mode. Queries ClinVar directly using the exact RefSeq transcript and version (e.g. `BRCA1`, `NM_007294.4`, `c.5277+1G>A`), eliminating isoform ambiguity. Ensembl `ENST` IDs are automatically mapped to RefSeq `NM_` when available.
 - **1 column with ClinVar ID (`ClinVar_ID`)**: Direct NCBI lookup using a numeric Variation ID (`55480`), `VCV` accession (`VCV000009325` / `VCV000009325.10`), or ClinVar URL. Completely assembly-independent; automatically populates gene, RefSeq transcript, `HGVS.c`, clinical significance, review strength, and submission breakdown.
-- **Genomic coordinates (1 compact string or 4 split columns)**: Annotates variants from exact 1-based VCF coordinates on the selected reference assembly (`GRCh37/hg19` or `GRCh38/hg38`). Accepts flexible 1-column strings with or without `chr` (e.g. `chr17-41215948-G-A`, `17:41215948 G>A`, `13-32914437-GT-G`) or 4 split columns (`Chromosome`, `Position`, `Ref`, `Alt`). Resolves gene, `NM_` transcript, and `HGVS.c` via Ensembl VEP and verifies exact `Ref`/`Alt` match in ClinVar (or queries Franklin when absent from ClinVar).
+- **VCF format — Genomic coordinates (1 compact string or 4 split columns)**: Annotates variants from exact 1-based VCF coordinates on the selected reference assembly (`GRCh37/hg19` or `GRCh38/hg38`). Accepts flexible 1-column strings with or without `chr` (e.g. `chr17-41215948-G-A`, `17:41215948 G>A`, `13-32914437-GT-G`) or 4 split columns (`Chromosome`, `Position`, `Ref`, `Alt`). Resolves gene, `NM_` transcript, and `HGVS.c` via Ensembl VEP and verifies exact `Ref`/`Alt` match in ClinVar (or queries Franklin when absent from ClinVar).
 - **3 columns with Protein (`Gene`, `HGVS.c`, `HGVS.p`)**: Recommended alternative whenever the reference transcript is unavailable. Uses mathematical codon checks, transcript consequence matching, and intronic exon-boundary verification to pinpoint the right isoform (see detailed methodology below).
 
 ### Ambiguous formats and edge cases
@@ -78,9 +78,55 @@ When the transcript is omitted and `Gene + HGVS.c + HGVS.p` is supplied, SNV Re-
 
 ### General limitations & import rules
 
-- **Recommended batch size**: `≤ 300` variants/batch for Transcript, ClinVar ID, and Genomic modes; `≤ 250` for 2-column mode; `≤ 150` for 3-column `HGVS.p` mode. Larger batches can still be run, but multi-exon genes with numerous isoforms (e.g. `TTN`, `SYNE1`, `NEB`) increase query latency in `HGVS.p` mode.
+- **Recommended batch size**: `≤ 1000` variants/batch for Transcript, ClinVar ID, and VCF / Genomic coordinate modes; `≤ 500` for 3-column `HGVS.p` and 2-column `Gene + HGVS.c` modes. Larger batches can still be run, but multi-exon genes with numerous isoforms (e.g. `TTN`, `SYNE1`, `NEB`) increase query latency in `HGVS.p` mode.
 - **NCBI E-utilities rate limits**: Without an NCBI API key, traffic is capped at **3 requests/second per IP** (minimum `350 ms` delay). Supplying a free NCBI API key increases throughput to **10 requests/second** (`120 ms` fixed delay).
 - **Spreadsheet import & extra columns**: Supports `.xlsx` (Excel), `.csv` (UTF-8), and direct clipboard paste (tab, comma, or semicolon). Legacy `.xls` files must be re-saved as `.xlsx` or `.csv`. Any additional columns to the right of the evaluated columns (by default `Previous_Verdict`) are never sent to external APIs and are preserved intact in the exported Excel workbook.
+
+## External API architecture, query types & rate-limit safeguards
+
+Before sending any external network request, SNV Re-Class always checks the active **24-hour isolated cache** (including entries restored from an imported `.json` cache file). Only uncached variants trigger external queries.
+
+To maximize speed without saturating public bioinformatics servers, the web application runs a **controlled parallel batch worker pool** (**4 concurrent variants** when an NCBI API key is enabled; **2 concurrent variants** without an API key) backed by **independent per-provider rate limiters, bounded concurrency semaphores, and global HTTP `429` (`Retry-After`) cooldowns** on the server.
+
+### 1. Queries sent to each repository
+
+#### NCBI E-utilities / ClinVar (`https://eutils.ncbi.nlm.nih.gov/entrez/eutils`)
+
+| Endpoint & method | When it is called | What it retrieves & how it is used |
+|---|---|---|
+| `GET /esearch.fcgi` (`db=clinvar`) | All uncached HGVS and genomic modes (skipped in `1-col ClinVar ID`) | Searches ClinVar Variation IDs using exact `Transcript:HGVS.c`, `Gene + HGVS.c`, or assembly-specific genomic coordinates (`GRCh37`/`GRCh38`). |
+| `GET /esummary.fcgi` (`db=clinvar`) | Directly in `1-col ClinVar ID`, and on `esearch` hits in all other modes | Fetches structured ClinVar record summaries (titles, RefSeq `NM_`, genomic allele coordinates, germline classification, review status) to enforce strict allele/transcript verification. |
+| `GET /efetch.fcgi` (`db=clinvar&rettype=vcv`) | Only when a verified ClinVar match is found | Downloads the official ClinVar VCV XML record to extract the authoritative germline classification, evaluation date, review stars, and per-submitter breakdown for Conflicting/VUS variants. |
+| `GET /esearch.fcgi` + `esummary.fcgi` (`db=nuccore`) | Rare fallback in `3-col HGVS.p` / `2-col MANE` modes | Retrieves curated RefSeq `NM_` accessions when an isoform is absent from Ensembl's gene catalog (cached per gene for 6 hours). |
+
+#### Ensembl REST API — GRCh38 (`https://rest.ensembl.org`) & Legacy GRCh37 (`https://grch37.rest.ensembl.org`)
+
+| Endpoint & method | Execution mode | When it is called & optimization strategy |
+|---|---|---|
+| `GET /lookup/symbol/homo_sapiens/{gene}?expand=1` *(GRCh38)* | Single + **in-flight deduplicated** + 6 h cache | Called in `3-col HGVS.p` and `2-col MANE` (or transcript-less rows) to obtain strand and all protein-coding exon/CDS geometries in one call. Concurrent workers querying the same gene share a single in-flight request. |
+| `GET /overlap/id/{ensemblGeneId}?feature=mane` *(GRCh38)* | Single + 6 h cache | Fetches `MANE Select` and `MANE Plus Clinical` RefSeq mappings for the gene (cached together with the gene catalog). |
+| `GET /xrefs/id/{enstId}?external_db=RefSeq_mRNA` *(GRCh38)* | Lazy single + memory cache | Maps `ENST` transcripts to RefSeq `NM_` accessions only when not already resolved by MANE overlap. |
+| `POST /sequence/region/human` *(GRCh38; single `GET` if 1 locus)* | **Batched (up to 50 loci/POST)** + memory cache | Fetches exact genomic reference nucleotides for intronic `+/-` splice-boundary checks and coding reference verification across all candidate isoforms in one batch call. |
+| `POST /vep/human/region` *(GRCh38 or GRCh37)* | **Batch-prefetched** (`30` variants/POST on GRCh38; `20`/POST on GRCh37) + 30 min memory cache | Used in `Genomic coordinates` mode (`4col_genomic`). Before annotating a multi-row genomic batch, the app pre-resolves uncached coordinates in chunks via `/api/vep-prefetch` (safely below Ensembl's 200-variant POST cap) so individual rows read VEP mappings from memory in `0 ms`. Heavy VEP predictor plugins (`CADD`/`AlphaMissense`/`SpliceAI`) are omitted because Franklin calculates ACMG criteria directly. |
+| `GET /vep/human/hgvs/{notation}` *(GRCh38 or GRCh37)* | Single (or bounded concurrency of 3 for fallback candidates) + 30 min memory cache | Used only when HGVS-to-VCF coordinate mapping is required (e.g. variant not found in ClinVar and forwarded to Franklin, or transcript consequence disambiguation in `HGVS.p`/`2-col` fallback). |
+
+#### Franklin by Genoox (`https://franklin.genoox.com/api/classify`)
+
+| Endpoint & method | Execution mode | When it is called & optimization strategy |
+|---|---|---|
+| `POST /api/classify` | Single JSON payload (`chrom`, `pos`, `ref`, `alt`, `hg19`/`hg38`, optional `NM_` transcript) | Called **exclusively when a variant is not found in ClinVar** and has valid mapped VCF genomic coordinates. Imports Franklin's official ACMG classification, score, and triggered criteria. Uses **smart fail-fast**: only retries without the `NM_` transcript when Franklin cleanly rejects the specific transcript version (never repeats a 10 s wait after a network timeout or `429`/`5xx`). |
+
+### 2. Per-server rate-limit & timeout safeguards
+
+All outbound calls pass through server-side slot pacers (decoupled from network round-trip latency so in-flight responses can overlap safely) and bounded semaphores so concurrent workers never exceed provider quotas:
+
+| External API | Official limit | Server dispatch spacing | Max concurrent in-flight | Request timeout | Retry & `429` protection |
+|---|---|---|---|---|---|
+| **NCBI E-utilities** *(with API key)* | 10 req/s | `120 ms` (≤ 8.3 req/s) | `5` | `10 s` | Max 2 retries on `429`/`5xx` (1 on timeout); global `Retry-After` cooldown (≤ 4.5 s) |
+| **NCBI E-utilities** *(no API key)* | 3 req/s | `350 ms` (≤ 2.85 req/s) | `2` | `10 s` | Same global `Retry-After` cooldown; keeps traffic strictly below 3 req/s |
+| **Ensembl REST (GRCh38)** | 15 req/s | `90 ms` (≤ 11.1 req/s) | `4` | `9 s` GET / `10–18 s` POST | Max 2 attempts; covers both `GET` and `POST`; global per-host `429` cooldown (≤ 4.5 s) |
+| **Ensembl REST (GRCh37 legacy)** | 15 req/s *(slower archive)* | `120 ms` (≤ 8.3 req/s) | `2` | `9 s` GET / `10–18 s` POST | Separate host limiter so slow GRCh37 archive traffic never stalls GRCh38 requests |
+| **Franklin API** | Undocumented *(anti-abuse)* | `250 ms` (≤ 4 req/s) | `2` | `10 s` | Max 1 retry on `429`/`5xx`; global cooldown (≤ 4 s); fail-fast on timeout |
 
 ## Local cache
 

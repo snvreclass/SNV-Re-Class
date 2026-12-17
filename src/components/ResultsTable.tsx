@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
   Plus,
 } from 'lucide-react';
-import type { VariantAnnotationResult, VariantInputRow } from '../types';
+import type { QueryStage, VariantAnnotationResult, VariantInputRow } from '../types';
 import { VerdictText, isSafeHttpsUrl } from './VerdictDisplay';
 import { evaluateConflictingWeight } from '../utils/conflictWeight';
 import {
@@ -30,6 +30,7 @@ import {
 export interface AnnotatedRow {
   input: VariantInputRow;
   status: 'pending' | 'loading' | 'done' | 'error';
+  activeStage?: QueryStage;
   result?: VariantAnnotationResult;
   error?: string;
 }
@@ -1156,7 +1157,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           <span className="text-slate-400">{rT.queued}</span>
                         )}
                         {row.status === 'loading' && (
-                          <span className="text-[#007A33] font-medium">{rT.queryingNcbi}</span>
+                          <span className="text-[#007A33] font-medium">
+                            {row.activeStage ? rT.queryStages[row.activeStage] : rT.queryingNcbi}
+                          </span>
                         )}
                         {row.status === 'error' && (
                           <div className="flex flex-col items-start gap-1">
@@ -1176,9 +1179,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           </div>
                         )}
                         {row.status === 'done' && res && (
-                          res.category === 'not_found' && !res.verdictLabelEs ? (
-                            <span className="text-slate-300">—</span>
-                          ) : (
                           (() => {
                             const conflictWeight =
                               res.category === 'conflicting'
@@ -1229,7 +1229,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                               </div>
                             );
                           })()
-                          )
                         )}
                       </td>
 

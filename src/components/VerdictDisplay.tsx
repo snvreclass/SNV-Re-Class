@@ -75,6 +75,13 @@ export const VerdictText: React.FC<{
           <span>{label}</span>
         </span>
       );
+    case 'not_found':
+      return (
+        <span className="text-rose-700 font-medium inline-flex items-center gap-1.5">
+          <span aria-hidden="true">⚠</span>
+          <span>{label}</span>
+        </span>
+      );
     case 'error':
       return (
         <span className="text-rose-700 font-medium inline-flex items-center gap-1.5">

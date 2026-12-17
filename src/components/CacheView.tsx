@@ -14,6 +14,7 @@ import {
 import type { CacheStats } from '../types';
 import { getClientSessionHeaders } from '../utils/sessionId';
 import { VerdictText } from './VerdictDisplay';
+import { ConfirmDialog } from './ConfirmDialog';
 import { localizeVerdictLabel, useLanguage } from '../i18n';
 
 function formatLocalDateStamp(): string {
@@ -66,7 +67,10 @@ export const CacheView: React.FC = () => {
     }
   };
 
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
   const handleClearAll = async () => {
+    setConfirmClearOpen(false);
     const resp = await fetch('/api/cache', {
       method: 'DELETE',
       headers: getClientSessionHeaders(),
@@ -335,7 +339,7 @@ export const CacheView: React.FC = () => {
             {(stats?.totalEntries ?? 0) > 0 && (
               <button
                 type="button"
-                onClick={handleClearAll}
+                onClick={() => setConfirmClearOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 hover:bg-red-50 rounded-md whitespace-nowrap shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -395,6 +399,17 @@ export const CacheView: React.FC = () => {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title={t.confirm.clearCacheTitle}
+        description={t.confirm.clearCacheDesc}
+        confirmLabel={t.confirm.clearCacheConfirm}
+        cancelLabel={t.confirm.cancel}
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          void handleClearAll();
+        }}
+      />
     </div>
   );
 };

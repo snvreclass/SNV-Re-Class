@@ -4,8 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import type { GenomeBuild, InputMode } from './src/types.ts';
-import { annotateVariant } from './server/bioinformatics.ts';
+import type { GenomeBuild, InputMode, QueryStage } from './src/types.ts';
+import {
+  annotateVariant,
+  prefetchGenomicWithEnsemblVepBatch,
+  runWithQueryStageTracker,
+} from './server/bioinformatics.ts';
 import {
   getScopedVariantCache,
   pruneStaleScopeFiles,
@@ -26,6 +30,49 @@ const CHROM_REGEX = /^(?:chr)?(?:[1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/i;
 const POS_REGEX = /^\d{1,10}$/;
 const ALLELE_REGEX = /^[ACGTNacgtn]{1,200}$/;
 const CLINVAR_ID_REGEX = /^(?:(?:VCV)?0*\d{1,12}(?:\.\d{1,4})?|https?:\/\/[^\s]*clinvar\/variation\/\d+\/?)$/i;
+const ROW_ID_REGEX = /^[A-Za-z0-9._-]{1,80}$/;
+
+// Ephemeral session-isolated map of active external API stage per in-flight row (auto-pruned after 60s)
+const liveStagesByScope = new Map<string, Map<string, { stage: QueryStage; updatedAt: number }>>();
+const LIVE_STAGE_TTL_MS = 60 * 1000;
+
+function setLiveStage(scopeId: string, rowId: string, stage: QueryStage): void {
+  if (!rowId) return;
+  let scopeMap = liveStagesByScope.get(scopeId);
+  if (!scopeMap) {
+    scopeMap = new Map();
+    liveStagesByScope.set(scopeId, scopeMap);
+  }
+  scopeMap.set(rowId, { stage, updatedAt: Date.now() });
+}
+
+function clearLiveStage(scopeId: string, rowId: string): void {
+  if (!rowId) return;
+  const scopeMap = liveStagesByScope.get(scopeId);
+  if (!scopeMap) return;
+  scopeMap.delete(rowId);
+  if (scopeMap.size === 0) {
+    liveStagesByScope.delete(scopeId);
+  }
+}
+
+function getLiveStages(scopeId: string): Record<string, QueryStage> {
+  const scopeMap = liveStagesByScope.get(scopeId);
+  if (!scopeMap) return {};
+  const now = Date.now();
+  const stages: Record<string, QueryStage> = {};
+  for (const [rowId, entry] of scopeMap.entries()) {
+    if (now - entry.updatedAt > LIVE_STAGE_TTL_MS) {
+      scopeMap.delete(rowId);
+    } else {
+      stages[rowId] = entry.stage;
+    }
+  }
+  if (scopeMap.size === 0) {
+    liveStagesByScope.delete(scopeId);
+  }
+  return stages;
+}
 
 function getRequestCacheScopeId(req: express.Request): string {
   const xff = req.header('x-forwarded-for');
@@ -82,8 +129,11 @@ async function startServer() {
         bypassCache?: unknown;
         delayMs?: unknown;
         useNcbiApiKey?: unknown;
+        rowId?: unknown;
       };
 
+      const rawRowId = typeof body.rowId === 'string' ? body.rowId.trim() : '';
+      const rowId = rawRowId && ROW_ID_REGEX.test(rawRowId) ? rawRowId : '';
       const gene = typeof body.gene === 'string' ? body.gene.trim() : '';
       const hgvs = typeof body.hgvs === 'string' ? body.hgvs.trim() : '';
       const transcript = typeof body.transcript === 'string' ? body.transcript.trim() : '';
@@ -166,29 +216,131 @@ async function startServer() {
 
       const cacheScopeId = getRequestCacheScopeId(req);
 
-      const result = await annotateVariant({
-        gene,
-        hgvs,
-        transcript: mode === '3col_transcript' ? transcript : '',
-        proteinChange: mode === '3col_protein' ? proteinChange : '',
-        clinvarId: mode === '1col_clinvar' ? clinvarId : undefined,
-        chrom: mode === '4col_genomic' ? chrom : undefined,
-        pos: mode === '4col_genomic' ? pos : undefined,
-        ref: mode === '4col_genomic' ? ref : undefined,
-        alt: mode === '4col_genomic' ? alt : undefined,
-        mode,
-        genomeBuild,
-        bypassCache,
-        delayMs,
-        useNcbiApiKey,
-        ncbiApiKey: transientNcbiApiKey || undefined,
-        cacheScopeId,
-      });
+      const runAnnotate = () =>
+        annotateVariant({
+          gene,
+          hgvs,
+          transcript: mode === '3col_transcript' ? transcript : '',
+          proteinChange: mode === '3col_protein' ? proteinChange : '',
+          clinvarId: mode === '1col_clinvar' ? clinvarId : undefined,
+          chrom: mode === '4col_genomic' ? chrom : undefined,
+          pos: mode === '4col_genomic' ? pos : undefined,
+          ref: mode === '4col_genomic' ? ref : undefined,
+          alt: mode === '4col_genomic' ? alt : undefined,
+          mode,
+          genomeBuild,
+          bypassCache,
+          delayMs,
+          useNcbiApiKey,
+          ncbiApiKey: transientNcbiApiKey || undefined,
+          cacheScopeId,
+        });
+
+      let result;
+      if (rowId) {
+        setLiveStage(cacheScopeId, rowId, 'cache');
+        try {
+          result = await runWithQueryStageTracker(
+            (stage) => setLiveStage(cacheScopeId, rowId, stage),
+            runAnnotate
+          );
+        } finally {
+          clearLiveStage(cacheScopeId, rowId);
+        }
+      } else {
+        result = await runAnnotate();
+      }
 
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Internal error while querying ClinVar/Franklin.';
       res.status(500).json({ error: message });
+    }
+  });
+
+  // Live session-isolated status of which external repository each in-flight row is currently querying
+  app.get('/api/annotate/status', (req, res) => {
+    const cacheScopeId = getRequestCacheScopeId(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ stages: getLiveStages(cacheScopeId) });
+  });
+
+  // Batch-prefetch genomic coordinates via Ensembl POST /vep/human/region (capped at 50 items/request)
+  app.post('/api/vep-prefetch', async (req, res) => {
+    try {
+      const body = req.body as {
+        genomeBuild?: unknown;
+        bypassCache?: unknown;
+        variants?: unknown;
+      };
+      const genomeBuild: GenomeBuild = body.genomeBuild === 'GRCh38' ? 'GRCh38' : 'GRCh37';
+      const bypassCache = body.bypassCache === true;
+
+      if (!Array.isArray(body.variants) || body.variants.length === 0) {
+        res.status(400).json({ error: 'variants must be a non-empty array.' });
+        return;
+      }
+      if (body.variants.length > 50) {
+        res.status(400).json({ error: 'Maximum 50 variants allowed per VEP prefetch request.' });
+        return;
+      }
+
+      const validVariants: Array<{ chrom: string; pos: string; ref: string; alt: string }> = [];
+      for (const item of body.variants) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const chrom = typeof rec.chrom === 'string' ? rec.chrom.trim() : '';
+        const pos =
+          typeof rec.pos === 'string'
+            ? rec.pos.trim()
+            : typeof rec.pos === 'number' && Number.isFinite(rec.pos)
+              ? String(rec.pos)
+              : '';
+        const ref = typeof rec.ref === 'string' ? rec.ref.trim() : '';
+        const alt = typeof rec.alt === 'string' ? rec.alt.trim() : '';
+        if (
+          !CHROM_REGEX.test(chrom) ||
+          !POS_REGEX.test(pos) ||
+          Number.parseInt(pos, 10) <= 0 ||
+          !ALLELE_REGEX.test(ref) ||
+          !ALLELE_REGEX.test(alt) ||
+          ref.toUpperCase() === alt.toUpperCase()
+        ) {
+          continue;
+        }
+        validVariants.push({ chrom, pos, ref, alt });
+      }
+
+      if (validVariants.length === 0) {
+        res.json({ requested: 0, prefetched: 0, skippedCached: 0 });
+        return;
+      }
+
+      const cacheScopeId = getRequestCacheScopeId(req);
+      const prefetchRowKey = '__batch_prefetch__';
+      setLiveStage(
+        cacheScopeId,
+        prefetchRowKey,
+        genomeBuild === 'GRCh37' ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38'
+      );
+      try {
+        const summary = await runWithQueryStageTracker(
+          (stage) => setLiveStage(cacheScopeId, prefetchRowKey, stage),
+          () =>
+            prefetchGenomicWithEnsemblVepBatch(
+              validVariants,
+              genomeBuild,
+              cacheScopeId,
+              bypassCache
+            )
+        );
+        res.json(summary);
+      } finally {
+        clearLiveStage(cacheScopeId, prefetchRowKey);
+      }
+    } catch {
+      // Prefetch is strictly a best-effort optimization; never fail the user's batch
+      res.json({ requested: 0, prefetched: 0, skippedCached: 0 });
     }
   });
 

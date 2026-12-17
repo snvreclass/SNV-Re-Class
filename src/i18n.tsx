@@ -287,6 +287,103 @@ export function localizeSingleTermVerdict(raw: string, lang: Language): string {
   return raw;
 }
 
+const MAPPING_ERROR_TRANSLATIONS: Record<string, Record<Language, string>> = {
+  'ClinVar ID inexistente': {
+    en: 'Non-existent ClinVar ID',
+    de: 'Nicht existierende ClinVar-ID',
+    fr: 'ClinVar ID inexistant',
+    it: 'ClinVar ID inesistente',
+    es: 'ClinVar ID inexistente',
+    pt: 'ClinVar ID inexistente',
+  },
+  'Coordenada cromosómica inexistente': {
+    en: 'Non-existent chromosomal coordinate',
+    de: 'Nicht existierende Chromosomenkoordinate',
+    fr: 'Coordonnée chromosomique inexistante',
+    it: 'Coordinata cromosomica inesistente',
+    es: 'Coordenada cromosómica inexistente',
+    pt: 'Coordenada cromossómica inexistente',
+  },
+  'Símbolo HGNC no válido': {
+    en: 'Invalid HGNC symbol',
+    de: 'Ungültiges HGNC-Symbol',
+    fr: 'Symbole HGNC non valide',
+    it: 'Simbolo HGNC non valido',
+    es: 'Símbolo HGNC no válido',
+    pt: 'Símbolo HGNC inválido',
+  },
+  'Sintaxis HGVS no válida': {
+    en: 'Invalid HGVS syntax',
+    de: 'Ungültige HGVS-Syntax',
+    fr: 'Syntaxe HGVS non valide',
+    it: 'Sintassi HGVS non valida',
+    es: 'Sintaxis HGVS no válida',
+    pt: 'Sintaxe HGVS inválida',
+  },
+  'Sin coincidencia proteica': {
+    en: 'No protein match (HGVS.p)',
+    de: 'Keine Protein-Übereinstimmung',
+    fr: 'Aucune correspondance protéique',
+    it: 'Nessuna corrispondenza proteica',
+    es: 'Sin coincidencia proteica',
+    pt: 'Sem correspondência proteica',
+  },
+  'Sin coincidencia en tránscrito': {
+    en: 'No matching transcript',
+    de: 'Kein passendes Transkript',
+    fr: 'Aucun transcrit correspondant',
+    it: 'Nessun trascritto corrispondente',
+    es: 'Sin coincidencia en tránscrito',
+    pt: 'Sem correspondência de transcrito',
+  },
+  'Sin coincidencia de nucleótido ref': {
+    en: 'No reference nucleotide match',
+    de: 'Kein Referenz-Nukleotid-Treffer',
+    fr: 'Aucune correspondance de nucléotide réf.',
+    it: 'Nessuna corrispondenza nucleotide ref',
+    es: 'Sin coincidencia de nucleótido ref',
+    pt: 'Sem correspondência de nucleótido ref',
+  },
+  'Variante o tránscrito no encontrado': {
+    en: 'Variant or transcript not found',
+    de: 'Variante oder Transkript nicht gefunden',
+    fr: 'Variant ou transcrit introuvable',
+    it: 'Variante o trascritto non trovato',
+    es: 'Variante o tránscrito no encontrado',
+    pt: 'Variante ou transcrito não encontrado',
+  },
+  'Variante no mapeable en Ensembl/ClinVar': {
+    en: 'Unmappable in Ensembl/ClinVar',
+    de: 'Nicht kartierbar in Ensembl/ClinVar',
+    fr: 'Non mappable dans Ensembl/ClinVar',
+    it: 'Non mappabile in Ensembl/ClinVar',
+    es: 'Variante no mapeable en Ensembl/ClinVar',
+    pt: 'Não mapeável no Ensembl/ClinVar',
+  },
+};
+
+function inferLegacyNotFoundKey(result?: VariantAnnotationResult): string {
+  if (!result) return '';
+  if ((result.proteinCheckNote || '').includes('Ensembl returned no gene identifier')) {
+    return 'Símbolo HGNC no válido';
+  }
+  if ((result.proteinCheckNote || '').includes('ClinVar Variation ID')) {
+    return 'ClinVar ID inexistente';
+  }
+  if (result.proteinCheckStatus === 'not_matched') {
+    return result.inputProteinChange
+      ? 'Sin coincidencia proteica'
+      : 'Sin coincidencia de nucleótido ref';
+  }
+  if (result.cacheKey?.includes('1col_clinvar') || result.cacheKey?.includes('invalid|clinvar')) {
+    return 'ClinVar ID inexistente';
+  }
+  if (result.cacheKey?.includes('4col_genomic') || result.cacheKey?.includes('invalid|genomic')) {
+    return 'Coordenada cromosómica inexistente';
+  }
+  return '';
+}
+
 export function localizeVerdictLabel(
   category: VerdictCategory,
   verdictLabelEs: string,
@@ -295,6 +392,14 @@ export function localizeVerdictLabel(
 ): string {
   if (category === 'other') {
     return result?.verdictRawEn || verdictLabelEs || VERDICT_BY_CATEGORY[lang].other;
+  }
+  if (category === 'not_found') {
+    const key = verdictLabelEs || inferLegacyNotFoundKey(result);
+    if (key && MAPPING_ERROR_TRANSLATIONS[key]) {
+      return MAPPING_ERROR_TRANSLATIONS[key][lang];
+    }
+    if (lang === 'es' && verdictLabelEs) return verdictLabelEs;
+    return VERDICT_BY_CATEGORY[lang].not_found;
   }
   if (lang === 'es') return verdictLabelEs;
 
@@ -305,10 +410,6 @@ export function localizeVerdictLabel(
     const clsRaw = result?.franklinResult?.classificationEn || verdictLabelEs || '';
     const localizedCls = clsRaw ? localizeSingleTermVerdict(clsRaw, lang) : '';
     return localizedCls ? `Franklin: ${localizedCls}` : VERDICT_BY_CATEGORY[lang].franklin;
-  }
-  if (category === 'not_found') {
-    if (!verdictLabelEs) return '';
-    return VERDICT_BY_CATEGORY[lang].not_found;
   }
   if (category === 'error') {
     return VERDICT_BY_CATEGORY[lang].error;

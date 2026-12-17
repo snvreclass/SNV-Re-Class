@@ -6,6 +6,7 @@ import {
   type GenomicInputFormat,
   type InputMode,
   type QueryHistoryEntry,
+  type QueryStage,
   type VariantAnnotationResult,
   type VariantInputRow,
 } from './types';
@@ -93,12 +94,14 @@ function AppContent() {
   const [lastBatchGenomicFormat, setLastBatchGenomicFormat] = useState<GenomicInputFormat>('4col_split');
 
   const [runState, setRunState] = useState<'idle' | 'running' | 'paused'>('idle');
+  const [retryingRowId, setRetryingRowId] = useState<string | null>(null);
   const isRunning = runState === 'running';
   const isPaused = runState === 'paused';
   const [progress, setProgress] = useState<{
     current: number;
     total: number;
     activeLabel: string;
+    activeStageText?: string;
     startedAt: number | null;
     endedAt: number | null;
     pausedAt?: number | null;
@@ -107,6 +110,7 @@ function AppContent() {
     current: 0,
     total: 0,
     activeLabel: '',
+    activeStageText: '',
     startedAt: null,
     endedAt: null,
     pausedAt: null,
@@ -118,6 +122,83 @@ function AppContent() {
   const pauseRef = useRef<boolean>(false);
   const pauseResolverRef = useRef<(() => void) | null>(null);
   const pauseStartedAtRef = useRef<number | null>(null);
+
+  // Poll live per-row external API stage while a batch or single-row retry is actively running
+  useEffect(() => {
+    if (!isRunning && !retryingRowId) return;
+    let disposed = false;
+    let inFlight = false;
+
+    const pollStatus = async () => {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      try {
+        const resp = await fetch('/api/annotate/status', {
+          headers: getClientSessionHeaders(),
+          cache: 'no-store',
+        });
+        if (!resp.ok || disposed) return;
+        const data = (await resp.json()) as { stages?: Record<string, QueryStage> };
+        const stages = data?.stages ?? {};
+        const stageLabels = t.results.queryStages;
+
+        setAnnotatedRows((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            if (item.status !== 'loading') return item;
+            const liveStage = stages[item.input.id];
+            if (liveStage && liveStage !== item.activeStage) {
+              changed = true;
+              return { ...item, activeStage: liveStage };
+            }
+            return item;
+          });
+          return changed ? next : prev;
+        });
+
+        const prefetchStage = stages['__batch_prefetch__'];
+        let nextStageText = '';
+        if (prefetchStage && stageLabels[prefetchStage]) {
+          nextStageText = stageLabels[prefetchStage];
+        } else {
+          const uniqueStages = Array.from(
+            new Set(
+              Object.entries(stages)
+                .filter(([k]) => k !== '__batch_prefetch__')
+                .map(([, s]) => s)
+            )
+          );
+          if (uniqueStages.length > 0) {
+            nextStageText = uniqueStages
+              .slice(0, 2)
+              .map((s) => stageLabels[s])
+              .filter(Boolean)
+              .join(' · ');
+          }
+        }
+
+        if (isRunning && nextStageText) {
+          setProgress((prev) =>
+            prev.activeStageText === nextStageText ? prev : { ...prev, activeStageText: nextStageText }
+          );
+        }
+      } catch {
+        // Ignore transient status polling blips
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pollStatus();
+    const timer = window.setInterval(() => {
+      void pollStatus();
+    }, 350);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [isRunning, retryingRowId, t.results.queryStages]);
 
   const { validRows, allRows, warnings: parseWarnings } = useMemo(
     () => buildVariantInputRows(dataset, mode, genomicFormat, lang),
@@ -401,6 +482,7 @@ function AppContent() {
       headers['X-NCBI-API-Key'] = userNcbiApiKey.trim();
     }
     const body = JSON.stringify({
+      rowId: input.id,
       gene: input.gene,
       hgvs: input.hgvs,
       transcript: requestMode === '3col_transcript' ? input.transcript || '' : '',
@@ -511,16 +593,21 @@ function AppContent() {
     if (!target) return;
 
     cancelRef.current = false;
+    setRetryingRowId(rowId);
     setAnnotatedRows((prev) =>
       prev.map((item) =>
-        item.input.id === rowId ? { ...item, status: 'loading', error: undefined } : item
+        item.input.id === rowId
+          ? { ...item, status: 'loading', activeStage: 'cache', error: undefined }
+          : item
       )
     );
     try {
       const result = await fetchAnnotationWithRetry(target.input, lastBatchMode);
       setAnnotatedRows((prev) =>
         prev.map((item) =>
-          item.input.id === rowId ? { ...item, status: 'done', result, error: undefined } : item
+          item.input.id === rowId
+            ? { ...item, status: 'done', activeStage: undefined, result, error: undefined }
+            : item
         )
       );
       recordHistoryEntry(result, target.input, lastBatchMode, target.input.rowIndex);
@@ -528,9 +615,13 @@ function AppContent() {
       const msg = err instanceof Error ? err.message : t.app.unexpectedError;
       setAnnotatedRows((prev) =>
         prev.map((item) =>
-          item.input.id === rowId ? { ...item, status: 'error', error: msg } : item
+          item.input.id === rowId
+            ? { ...item, status: 'error', activeStage: undefined, error: msg }
+            : item
         )
       );
+    } finally {
+      setRetryingRowId(null);
     }
   };
 
@@ -576,58 +667,127 @@ function AppContent() {
       current: 0,
       total: initialRows.length,
       activeLabel: formatRowActiveLabel(initialRows[0].input, mode),
+      activeStageText:
+        mode === '4col_genomic' && initialRows.length > 1
+          ? t.results.queryStages[
+              genomeBuild === 'GRCh37' ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38'
+            ]
+          : t.results.queryStages.cache,
       startedAt: batchStartedAt,
       endedAt: null,
       pausedAt: null,
       pausedDurationMs: 0,
     });
 
-    for (let i = 0; i < initialRows.length; i++) {
-      await waitIfPaused();
-      if (cancelRef.current) break;
+    // For genomic-coordinate batches (>1 row), batch-prefetch VEP coordinates via POST /vep/human/region in chunks of 30
+    if (mode === '4col_genomic' && initialRows.length > 1) {
+      const prefetchChunkSize = genomeBuild === 'GRCh37' ? 20 : 30;
+      for (let offset = 0; offset < initialRows.length; offset += prefetchChunkSize) {
+        await waitIfPaused();
+        if (cancelRef.current) break;
+        const slice = initialRows.slice(offset, offset + prefetchChunkSize);
+        const variantsPayload = slice
+          .filter((r) => r.input.chrom && r.input.pos && r.input.ref && r.input.alt)
+          .map((r) => ({
+            chrom: r.input.chrom!,
+            pos: r.input.pos!,
+            ref: r.input.ref!,
+            alt: r.input.alt!,
+          }));
+        if (variantsPayload.length === 0) continue;
+        try {
+          await fetch('/api/vep-prefetch', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...getClientSessionHeaders(),
+            },
+            body: JSON.stringify({
+              genomeBuild,
+              bypassCache,
+              variants: variantsPayload,
+            }),
+          });
+        } catch {
+          // Prefetch is best-effort; individual /api/annotate calls will resolve any remaining rows
+        }
+      }
+    }
 
-      const row = initialRows[i];
+    // Controlled batch concurrency: 4 parallel workers with NCBI API key, 2 without
+    // (server-side per-provider rate limiters & semaphores protect NCBI, Ensembl, and Franklin from saturation)
+    const workerCount = Math.min(initialRows.length, useNcbiApiKey ? 4 : 2);
+    let nextIndex = 0;
+    let completedCount = 0;
+    const inFlightLabels = new Set<string>();
+
+    const updateProgressActiveLabel = () => {
+      const labels = Array.from(inFlightLabels);
+      const displayLabel =
+        labels.length === 0
+          ? ''
+          : labels.length === 1
+            ? labels[0]
+            : `${labels[0]} (+${labels.length - 1})`;
       setProgress((prev) => ({
         ...prev,
-        current: i,
+        current: completedCount,
         total: initialRows.length,
-        activeLabel: formatRowActiveLabel(row.input, mode),
+        activeLabel: displayLabel || prev.activeLabel,
       }));
+    };
 
-      setAnnotatedRows((prev) =>
-        prev.map((item, idx) => (idx === i ? { ...item, status: 'loading' } : item))
-      );
+    const runWorker = async () => {
+      while (true) {
+        await waitIfPaused();
+        if (cancelRef.current) break;
 
-      try {
-        const result = await fetchAnnotationWithRetry(row.input, mode);
+        const idx = nextIndex++;
+        if (idx >= initialRows.length) break;
+
+        const row = initialRows[idx];
+        const rowLabel = formatRowActiveLabel(row.input, mode);
+        inFlightLabels.add(rowLabel);
+        updateProgressActiveLabel();
 
         setAnnotatedRows((prev) =>
-          prev.map((item, idx) =>
-            idx === i ? { ...item, status: 'done', result, error: undefined } : item
+          prev.map((item, itemIdx) =>
+            itemIdx === idx ? { ...item, status: 'loading', activeStage: 'cache' } : item
           )
         );
 
-        recordHistoryEntry(result, row.input, mode, i);
-      } catch (err) {
-        // Never halt batch on a single variant failure (including MANE/network issues)
-        const msg = err instanceof Error ? err.message : t.app.unexpectedError;
-        setAnnotatedRows((prev) =>
-          prev.map((item, idx) => (idx === i ? { ...item, status: 'error', error: msg } : item))
-        );
-      }
+        try {
+          const result = await fetchAnnotationWithRetry(row.input, mode);
 
-      setProgress((prev) => ({
-        ...prev,
-        current: i + 1,
-        total: initialRows.length,
-        activeLabel: formatRowActiveLabel(row.input, mode),
-      }));
+          setAnnotatedRows((prev) =>
+            prev.map((item, itemIdx) =>
+              itemIdx === idx
+                ? { ...item, status: 'done', activeStage: undefined, result, error: undefined }
+                : item
+            )
+          );
 
-      // If user clicked Pause while this row was in-flight, pause cleanly before starting the next row
-      if (i + 1 < initialRows.length) {
-        await waitIfPaused();
-        if (cancelRef.current) break;
+          recordHistoryEntry(result, row.input, mode, idx);
+        } catch (err) {
+          // Never halt batch on a single variant failure (including MANE/network issues)
+          const msg = err instanceof Error ? err.message : t.app.unexpectedError;
+          setAnnotatedRows((prev) =>
+            prev.map((item, itemIdx) =>
+              itemIdx === idx
+                ? { ...item, status: 'error', activeStage: undefined, error: msg }
+                : item
+            )
+          );
+        } finally {
+          inFlightLabels.delete(rowLabel);
+          completedCount += 1;
+          updateProgressActiveLabel();
+        }
       }
+    };
+
+    if (!cancelRef.current) {
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     }
 
     const now = Date.now();

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { XMLParser } from 'fast-xml-parser';
 import type {
   AcmgCriterion,
@@ -6,12 +7,54 @@ import type {
   GenomeBuild,
   InputMode,
   ProteinCheckStatus,
+  QueryStage,
   TranscriptSource,
   VariantAnnotationResult,
   VariantValidationState,
   VerdictCategory,
 } from '../src/types.ts';
 import { getScopedVariantCache, resolveCacheScopeId } from './cache.ts';
+
+const queryStageStorage = new AsyncLocalStorage<(stage: QueryStage) => void>();
+
+export function runWithQueryStageTracker<T>(
+  onStage: (stage: QueryStage) => void,
+  fn: () => Promise<T>
+): Promise<T> {
+  return queryStageStorage.run(onStage, fn);
+}
+
+function emitQueryStage(stage: QueryStage): void {
+  const listener = queryStageStorage.getStore();
+  if (listener) {
+    listener(stage);
+  }
+}
+
+function emitStageForNcbiUrl(url: string): void {
+  if (url.includes('db=nuccore')) {
+    emitQueryStage('ncbi_refseq');
+  } else if (url.includes('efetch.fcgi')) {
+    emitQueryStage('ncbi_vcv');
+  } else {
+    emitQueryStage('ncbi_clinvar');
+  }
+}
+
+function emitStageForEnsemblUrl(url: string, isBatchVep = false): void {
+  const isGrch37 = url.startsWith(ENSEMBL_GRCH37_BASE);
+  if (url.includes('/vep/human/')) {
+    if (isBatchVep) {
+      emitQueryStage(isGrch37 ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38');
+    } else {
+      emitQueryStage(isGrch37 ? 'ensembl_vep_grch37' : 'ensembl_vep_grch38');
+    }
+  } else if (url.includes('/sequence/region/')) {
+    emitQueryStage('ensembl_sequence');
+  } else if (isGrch37 || url.startsWith(ENSEMBL_BASE)) {
+    emitQueryStage('ensembl_catalog');
+  }
+}
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -63,12 +106,88 @@ const xmlParser = new XMLParser({
     ].includes(tagName),
 });
 
-// Global serialized queue to protect NCBI from concurrent bursts from the same IP
-let lastNcbiRequestTime = 0;
-let ncbiQueue: Promise<void> = Promise.resolve();
+// ---------------------------------------------------------------------------
+// Per-provider rate limiters, bounded concurrency semaphores & 429 cooldowns
+// ---------------------------------------------------------------------------
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+class ConcurrencySemaphore {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+  private maxConcurrent: number;
+
+  constructor(maxConcurrent: number) {
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+  }
+
+  setLimit(limit: number): void {
+    this.maxConcurrent = Math.max(1, limit);
+    this.drain();
+  }
+
+  private drain(): void {
+    while (this.active < this.maxConcurrent && this.waiters.length > 0) {
+      const next = this.waiters.shift();
+      if (next) {
+        this.active += 1;
+        next();
+      }
+    }
+  }
+
+  async acquire(): Promise<() => void> {
+    if (this.active < this.maxConcurrent) {
+      this.active += 1;
+    } else {
+      await new Promise<void>((resolve) => {
+        this.waiters.push(resolve);
+      });
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active = Math.max(0, this.active - 1);
+      this.drain();
+    };
+  }
+}
+
+function parseRetryAfterMs(retryAfterHdr: string | null, fallbackMs: number, maxMs = 5000): number {
+  const retrySec = retryAfterHdr ? Number.parseFloat(retryAfterHdr) : Number.NaN;
+  if (Number.isFinite(retrySec) && retrySec > 0) {
+    return Math.max(500, Math.min(Math.ceil(retrySec * 1000) + 150, maxMs));
+  }
+  return Math.min(fallbackMs, maxMs);
+}
+
+// 1) NCBI E-utilities: official limits are 3 req/s without key, 10 req/s with API key.
+// Decoupled dispatch pacer + bounded in-flight semaphore + global 429 cooldown.
+let lastNcbiDispatchTime = 0;
+let ncbiBackoffUntil = 0;
+let ncbiSlotQueue: Promise<void> = Promise.resolve();
+const ncbiSemaphore = new ConcurrencySemaphore(6);
+
+async function waitForNcbiSlot(effectiveDelay: number): Promise<void> {
+  let release!: () => void;
+  const prev = ncbiSlotQueue;
+  ncbiSlotQueue = new Promise<void>((res) => {
+    release = res;
+  });
+  await prev;
+  try {
+    const now = Date.now();
+    const earliest = Math.max(lastNcbiDispatchTime + effectiveDelay, ncbiBackoffUntil);
+    if (earliest > now) {
+      await sleep(earliest - now);
+    }
+    lastNcbiDispatchTime = Date.now();
+  } finally {
+    release();
+  }
 }
 
 async function throttledNcbiFetch(
@@ -78,26 +197,20 @@ async function throttledNcbiFetch(
   requestApiKey?: string
 ): Promise<Response> {
   const apiKey = useNcbiApiKey ? (requestApiKey?.trim() || process.env.NCBI_API_KEY?.trim() || '') : '';
-  const effectiveDelay = useNcbiApiKey ? 120 : Math.max(350, Math.min(delayMs, 5000));
+  const hasEffectiveKey = Boolean(apiKey);
+  const effectiveDelay = hasEffectiveKey ? 120 : Math.max(350, Math.min(delayMs, 5000));
   const fullUrl = apiKey ? `${url}&api_key=${encodeURIComponent(apiKey)}` : url;
 
-  let release!: () => void;
-  const prev = ncbiQueue;
-  ncbiQueue = new Promise<void>((res) => {
-    release = res;
-  });
+  // Keep in-flight NCBI concurrency tight when no API key is active (<=2), or up to 5 with key
+  ncbiSemaphore.setLimit(hasEffectiveKey ? 5 : 2);
+  const releaseSem = await ncbiSemaphore.acquire();
 
-  await prev;
   try {
-    const elapsed = Date.now() - lastNcbiRequestTime;
-    if (elapsed < effectiveDelay) {
-      await sleep(effectiveDelay - elapsed);
-    }
-    lastNcbiRequestTime = Date.now();
-
+    emitStageForNcbiUrl(url);
     for (let attempt = 0; attempt < 3; attempt++) {
+      await waitForNcbiSlot(effectiveDelay);
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15000);
+      const timeout = setTimeout(() => controller.abort(), 10000);
       try {
         const resp = await fetch(fullUrl, {
           headers: { 'User-Agent': USER_AGENT, Accept: 'application/json, application/xml, text/xml' },
@@ -105,43 +218,114 @@ async function throttledNcbiFetch(
         });
         clearTimeout(timeout);
         if (resp.status === 429 || resp.status >= 500) {
-          await sleep(1000 * (attempt + 1));
-          lastNcbiRequestTime = Date.now();
-          continue;
+          const waitMs = parseRetryAfterMs(
+            resp.headers.get('retry-after'),
+            900 * (attempt + 1),
+            4500
+          );
+          if (resp.status === 429) {
+            ncbiBackoffUntil = Math.max(ncbiBackoffUntil, Date.now() + waitMs);
+          }
+          if (attempt < 2) {
+            await sleep(waitMs);
+            continue;
+          }
         }
         return resp;
       } catch {
         clearTimeout(timeout);
-        if (attempt === 2) {
-          throw new Error('Failed to connect to NCBI E-utilities after multiple retries.');
+        // On timeout/network abort, retry at most once (2 attempts total -> max ~21s instead of 48s)
+        if (attempt >= 1) {
+          throw new Error('Failed to connect to NCBI E-utilities after retry.');
         }
-        await sleep(800 * (attempt + 1));
+        await sleep(700);
       }
     }
-    throw new Error('NCBI E-utilities did not respond after multiple retries.');
+    throw new Error('NCBI E-utilities did not respond after retries.');
+  } finally {
+    releaseSem();
+  }
+}
+
+// 2) Ensembl REST API: official limit is 15 req/s per IP (55,000 req/hr).
+// Separate dispatch pacers & in-flight semaphores for GRCh38 (rest.ensembl.org) and legacy GRCh37 (grch37.rest.ensembl.org).
+interface EnsemblHostLimiter {
+  minGapMs: number;
+  lastDispatch: number;
+  backoffUntil: number;
+  slotQueue: Promise<void>;
+  semaphore: ConcurrencySemaphore;
+}
+
+const ensemblLimiters: Record<'grch38' | 'grch37', EnsemblHostLimiter> = {
+  grch38: {
+    minGapMs: 90, // <= ~11.1 req/s (safe margin below 15 req/s)
+    lastDispatch: 0,
+    backoffUntil: 0,
+    slotQueue: Promise.resolve(),
+    semaphore: new ConcurrencySemaphore(4),
+  },
+  grch37: {
+    minGapMs: 120, // <= ~8.3 req/s (legacy GRCh37 archive server is slower)
+    lastDispatch: 0,
+    backoffUntil: 0,
+    slotQueue: Promise.resolve(),
+    semaphore: new ConcurrencySemaphore(2),
+  },
+};
+
+function getEnsemblHostKey(url: string): 'grch38' | 'grch37' | null {
+  if (url.startsWith(ENSEMBL_GRCH37_BASE)) return 'grch37';
+  if (url.startsWith(ENSEMBL_BASE)) return 'grch38';
+  return null;
+}
+
+async function waitForEnsemblSlot(hostKey: 'grch38' | 'grch37' = 'grch38'): Promise<void> {
+  const limiter = ensemblLimiters[hostKey];
+  let release!: () => void;
+  const prev = limiter.slotQueue;
+  limiter.slotQueue = new Promise<void>((res) => {
+    release = res;
+  });
+  await prev;
+  try {
+    const now = Date.now();
+    const earliest = Math.max(limiter.lastDispatch + limiter.minGapMs, limiter.backoffUntil);
+    if (earliest > now) {
+      await sleep(earliest - now);
+    }
+    limiter.lastDispatch = Date.now();
   } finally {
     release();
   }
 }
 
-// Global serialized queue to protect Ensembl REST API (15 req/sec hard limit) from 429 bursts
-let lastEnsemblRequestTime = 0;
-let ensemblQueue: Promise<void> = Promise.resolve();
-const ENSEMBL_MIN_GAP_MS = 85;
+function recordEnsemblBackoff(hostKey: 'grch38' | 'grch37', waitMs: number): void {
+  const limiter = ensemblLimiters[hostKey];
+  limiter.backoffUntil = Math.max(limiter.backoffUntil, Date.now() + waitMs);
+}
 
-async function waitForEnsemblSlot(): Promise<void> {
+// 3) Franklin (Genoox) API: no public API key; protect strictly with <=2 concurrent requests & 250ms spacing.
+let lastFranklinDispatchTime = 0;
+let franklinBackoffUntil = 0;
+let franklinSlotQueue: Promise<void> = Promise.resolve();
+const FRANKLIN_MIN_GAP_MS = 250;
+const franklinSemaphore = new ConcurrencySemaphore(2);
+
+async function waitForFranklinSlot(): Promise<void> {
   let release!: () => void;
-  const prev = ensemblQueue;
-  ensemblQueue = new Promise<void>((res) => {
+  const prev = franklinSlotQueue;
+  franklinSlotQueue = new Promise<void>((res) => {
     release = res;
   });
   await prev;
   try {
-    const elapsed = Date.now() - lastEnsemblRequestTime;
-    if (elapsed < ENSEMBL_MIN_GAP_MS) {
-      await sleep(ENSEMBL_MIN_GAP_MS - elapsed);
+    const now = Date.now();
+    const earliest = Math.max(lastFranklinDispatchTime + FRANKLIN_MIN_GAP_MS, franklinBackoffUntil);
+    if (earliest > now) {
+      await sleep(earliest - now);
     }
-    lastEnsemblRequestTime = Date.now();
+    lastFranklinDispatchTime = Date.now();
   } finally {
     release();
   }
@@ -155,65 +339,148 @@ interface JsonFetchResult<T> {
 
 async function safeJsonFetchWithStatus<T>(
   url: string,
-  timeoutMs = 12000,
-  maxAttempts = 3
+  timeoutMs = 9000,
+  maxAttempts = 2
 ): Promise<JsonFetchResult<T>> {
-  const isEnsembl = url.startsWith(ENSEMBL_BASE) || url.startsWith(ENSEMBL_GRCH37_BASE);
+  const hostKey = getEnsemblHostKey(url);
   let lastStatus = 0;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (isEnsembl) {
-      await waitForEnsemblSlot();
+  const releaseSem = hostKey ? await ensemblLimiters[hostKey].semaphore.acquire() : null;
+  try {
+    if (hostKey) {
+      emitStageForEnsemblUrl(url);
     }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'application/json',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      lastStatus = resp.status;
-
-      if (resp.ok) {
-        return { data: (await resp.json()) as T, status: resp.status, transientError: false };
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (hostKey) {
+        await waitForEnsemblSlot(hostKey);
       }
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        lastStatus = resp.status;
 
-      // Retry transient rate-limit (429) or server errors (5xx)
-      if (resp.status === 429 || resp.status >= 500) {
+        if (resp.ok) {
+          return { data: (await resp.json()) as T, status: resp.status, transientError: false };
+        }
+
+        // Retry transient rate-limit (429) or server errors (5xx)
+        if (resp.status === 429 || resp.status >= 500) {
+          const waitMs = parseRetryAfterMs(
+            resp.headers.get('retry-after'),
+            900 * (attempt + 1),
+            4500
+          );
+          if (hostKey && resp.status === 429) {
+            recordEnsemblBackoff(hostKey, waitMs);
+          }
+          if (attempt < maxAttempts - 1) {
+            await sleep(waitMs);
+            continue;
+          }
+          return { data: null, status: resp.status, transientError: true };
+        }
+
+        // Definitive client error (e.g. HTTP 400 allele mismatch or 404 not found): do not retry
+        return { data: null, status: resp.status, transientError: false };
+      } catch {
+        clearTimeout(timeout);
         if (attempt < maxAttempts - 1) {
-          const retryAfterHdr = resp.headers.get('retry-after');
-          const retrySec = retryAfterHdr ? Number.parseFloat(retryAfterHdr) : Number.NaN;
-          const waitMs = Number.isFinite(retrySec)
-            ? Math.max(800, Math.min(Math.ceil(retrySec * 1000) + 150, 6000))
-            : 1000 * (attempt + 1);
-          await sleep(waitMs);
+          await sleep(600 * (attempt + 1));
           continue;
         }
-        return { data: null, status: resp.status, transientError: true };
+        return { data: null, status: lastStatus, transientError: true };
       }
-
-      // Definitive client error (e.g. HTTP 400 allele mismatch or 404 not found): do not retry
-      return { data: null, status: resp.status, transientError: false };
-    } catch {
-      clearTimeout(timeout);
-      if (attempt < maxAttempts - 1) {
-        await sleep(700 * (attempt + 1));
-        continue;
-      }
-      return { data: null, status: lastStatus, transientError: true };
     }
-  }
 
-  return { data: null, status: lastStatus, transientError: true };
+    return { data: null, status: lastStatus, transientError: true };
+  } finally {
+    if (releaseSem) releaseSem();
+  }
 }
 
-async function safeJsonFetch<T>(url: string, timeoutMs = 12000): Promise<T | null> {
+async function safeJsonFetch<T>(url: string, timeoutMs = 9000): Promise<T | null> {
   const res = await safeJsonFetchWithStatus<T>(url, timeoutMs);
   return res.data;
+}
+
+async function safeEnsemblPostJson<T>(
+  url: string,
+  payload: unknown,
+  timeoutMs = 12000,
+  maxAttempts = 2,
+  stageOverride?: QueryStage
+): Promise<JsonFetchResult<T>> {
+  const hostKey = getEnsemblHostKey(url) ?? 'grch38';
+  let lastStatus = 0;
+
+  const releaseSem = await ensemblLimiters[hostKey].semaphore.acquire();
+  try {
+    if (stageOverride) {
+      emitQueryStage(stageOverride);
+    } else {
+      emitStageForEnsemblUrl(url);
+    }
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await waitForEnsemblSlot(hostKey);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': USER_AGENT,
+          },
+          body: JSON.stringify(payload),
+        });
+        clearTimeout(timeout);
+        lastStatus = resp.status;
+
+        if (resp.ok) {
+          return { data: (await resp.json()) as T, status: resp.status, transientError: false };
+        }
+
+        if (resp.status === 429 || resp.status >= 500) {
+          const waitMs = parseRetryAfterMs(
+            resp.headers.get('retry-after'),
+            900 * (attempt + 1),
+            4500
+          );
+          if (resp.status === 429) {
+            recordEnsemblBackoff(hostKey, waitMs);
+          }
+          if (attempt < maxAttempts - 1) {
+            await sleep(waitMs);
+            continue;
+          }
+          return { data: null, status: resp.status, transientError: true };
+        }
+
+        return { data: null, status: resp.status, transientError: false };
+      } catch {
+        clearTimeout(timeout);
+        if (attempt < maxAttempts - 1) {
+          await sleep(600 * (attempt + 1));
+          continue;
+        }
+        return { data: null, status: lastStatus, transientError: true };
+      }
+    }
+
+    return { data: null, status: lastStatus, transientError: true };
+  } finally {
+    releaseSem();
+  }
 }
 
 const INVALID_GENE_PLACEHOLDERS = new Set([
@@ -1037,37 +1304,24 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
     return result;
   }
 
-  // Batch all unique genomic loci in chunks of 50 (Ensembl POST limit)
+  // Batch all unique genomic loci in chunks of 50 (Ensembl POST limit), routed through Ensembl rate limiter
   for (let offset = 0; offset < missing.length; offset += 50) {
     const batch = missing.slice(offset, offset + 50);
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
-      const resp = await fetch(`${ENSEMBL_BASE}/sequence/region/human`, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': 'SNVReClass/1.0 (bioinformatics@snvreclass.local)',
-        },
-        body: JSON.stringify({ regions: batch }),
-      });
-      clearTimeout(timer);
-      if (resp.ok) {
-        const data = (await resp.json()) as Array<{ query?: string; seq?: string }>;
-        if (Array.isArray(data) && data.length === batch.length) {
-          for (let i = 0; i < batch.length; i++) {
-            const seq = data[i]?.seq?.trim().toUpperCase();
-            if (seq) {
-              genomicRegionSeqCache.set(batch[i], seq);
-              result[batch[i]] = seq;
-            }
-          }
+    const res = await safeEnsemblPostJson<Array<{ query?: string; seq?: string }>>(
+      `${ENSEMBL_BASE}/sequence/region/human`,
+      { regions: batch },
+      10000,
+      2
+    );
+    const data = res.data;
+    if (Array.isArray(data) && data.length === batch.length) {
+      for (let i = 0; i < batch.length; i++) {
+        const seq = data[i]?.seq?.trim().toUpperCase();
+        if (seq) {
+          genomicRegionSeqCache.set(batch[i], seq);
+          result[batch[i]] = seq;
         }
       }
-    } catch {
-      // Fallback gracefully: if batch POST fails, caller handles unknown reference sequence safely
     }
   }
 
@@ -1359,11 +1613,28 @@ async function ensureRefSeqNm(
   return '';
 }
 
+const geneCatalogInFlight = new Map<string, Promise<GeneTranscriptCatalog>>();
+
 async function getGeneTranscriptCatalog(gene: string): Promise<GeneTranscriptCatalog> {
   const cached = geneCatalogCache.get(gene);
   if (cached && Date.now() - cached.fetchedAt < GENE_CATALOG_TTL_MS) {
     return cached.data;
   }
+  const existingFlight = geneCatalogInFlight.get(gene);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const flight = fetchGeneTranscriptCatalogUncached(gene);
+  geneCatalogInFlight.set(gene, flight);
+  try {
+    return await flight;
+  } finally {
+    geneCatalogInFlight.delete(gene);
+  }
+}
+
+async function fetchGeneTranscriptCatalogUncached(gene: string): Promise<GeneTranscriptCatalog> {
 
   interface EnsemblLookup {
     id?: string;
@@ -1739,6 +2010,7 @@ interface VepGenomicResolution {
   pos: number;
   ref: string;
   alt: string;
+  genomeBuild: GenomeBuild;
   consequence: string;
   impact: string;
   spliceAiMax: number | null;
@@ -1804,6 +2076,17 @@ function parseVepVcfCoords(hit: {
   };
 }
 
+const VEP_MEM_CACHE_TTL_MS = 30 * 60 * 1000;
+const vepHgvsMemCache = new Map<string, { data: VepGenomicResolution; fetchedAt: number }>();
+
+function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.size >= maxEntries) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) map.delete(firstKey);
+  }
+  map.set(key, value);
+}
+
 async function resolveWithEnsemblVep(
   gene: string,
   transcript: string,
@@ -1820,7 +2103,13 @@ async function resolveWithEnsemblVep(
   const primaryQuery = transcript ? `${transcript}:${normalizedHgvs}` : `${gene}:${normalizedHgvs}`;
   const includePredictors = options?.includePredictors === true;
   const includeSpliceAi = includePredictors && options?.includeSpliceAi === true;
-  // GRCh37 Ensembl REST supports CADD=1 and vcf_string=1; AlphaMissense & SpliceAI plugins are GRCh38-only (MyVariant hg19 provides AlphaMissense & REVEL)
+  const memKey = `${genomeBuild}|${primaryQuery.toUpperCase()}|${options?.strictTranscript ? '1' : '0'}|${includePredictors ? '1' : '0'}|${includeSpliceAi ? '1' : '0'}`;
+  const cachedVep = vepHgvsMemCache.get(memKey);
+  if (cachedVep && Date.now() - cachedVep.fetchedAt < VEP_MEM_CACHE_TTL_MS) {
+    return cachedVep.data;
+  }
+
+  // GRCh37 Ensembl REST supports CADD=1 and vcf_string=1; AlphaMissense & SpliceAI plugins are GRCh38-only
   const predictorParams = includePredictors
     ? genomeBuild === 'GRCh38'
       ? `&CADD=1&AlphaMissense=1${includeSpliceAi ? '&SpliceAI=1' : ''}`
@@ -1867,7 +2156,7 @@ async function resolveWithEnsemblVep(
   const targetBase = transcript ? parseTranscriptVersion(transcript).base : '';
 
   for (const url of urls) {
-    const data = await safeJsonFetch<VepResponseItem[]>(url, includePredictors ? 12000 : 8000);
+    const data = await safeJsonFetch<VepResponseItem[]>(url, includePredictors ? 11000 : 8500);
     if (!Array.isArray(data) || data.length === 0) continue;
 
     const hit = data[0];
@@ -1932,11 +2221,12 @@ async function resolveWithEnsemblVep(
       (matchedTc?.transcript_id ? await ensureRefSeqNm(matchedTc.transcript_id) : '') ||
       (transcript ? await ensureRefSeqNm(transcript) : '');
 
-    return {
+    const resolved: VepGenomicResolution = {
       chr: coords.chr,
       pos: coords.pos,
       ref: coords.ref,
       alt: coords.alt,
+      genomeBuild,
       consequence: matchedTc?.consequence_terms?.[0] || hit.most_severe_consequence || 'unknown',
       impact: matchedTc?.impact || 'MODIFIER',
       spliceAiMax,
@@ -1948,6 +2238,8 @@ async function resolveWithEnsemblVep(
       transcriptUsed: resolvedVepNm,
       geneSymbol: matchedTc?.gene_symbol || gene,
     };
+    setBoundedMapEntry(vepHgvsMemCache, memKey, { data: resolved, fetchedAt: Date.now() }, 2000);
+    return resolved;
   }
   return null;
 }
@@ -2069,7 +2361,8 @@ async function searchClinVarId(
   // Double quotes around HGVS prevent NCBI from interpreting '+' or '-' as boolean operators.
   const queries: string[] = [];
   if (vepCoords) {
-    queries.push(`"${gene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[chrpos38]`);
+    const chrPosTag = vepCoords.genomeBuild === 'GRCh37' ? 'chrpos37' : 'chrpos38';
+    queries.push(`"${gene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[${chrPosTag}]`);
   } else {
     const primaryClauses: string[] = [];
     if (transcript) {
@@ -2145,15 +2438,15 @@ async function searchClinVarId(
 
         for (const vs of rec.variation_set ?? []) {
           const spdi = (vs as { canonical_spdi?: string }).canonical_spdi;
-          const loc38 = vs.variation_loc?.find((l) => l.assembly_name === 'GRCh38');
-          if (!spdi || !loc38) continue;
-          if (String(loc38.chr).replace(/^chr/i, '') !== vepCoords.chr) continue;
+          const loc = vs.variation_loc?.find((l) => l.assembly_name === vepCoords.genomeBuild);
+          if (!spdi || !loc) continue;
+          if (String(loc.chr).replace(/^chr/i, '') !== vepCoords.chr) continue;
 
           const spdiParts = spdi.split(':');
           if (spdiParts.length !== 4) continue;
 
-          const locStart = Number(loc38.start);
-          const locStop = Number(loc38.stop || loc38.start);
+          const locStart = Number(loc.start);
+          const locStop = Number(loc.stop || loc.start);
           if (
             locStart === vepCoords.pos &&
             spdiParts[2].toUpperCase() === vepCoords.ref.toUpperCase() &&
@@ -2558,6 +2851,11 @@ function extractFranklinRuleEvidence(rule: FranklinApiRule): string {
   return parts.join(' — ') || 'Met in Franklin ACMG evaluation.';
 }
 
+interface FranklinPostResult {
+  data: FranklinClassifyApiResponse | null;
+  transientError: boolean;
+}
+
 async function postFranklinClassify(payload: {
   variant: {
     chrom: string;
@@ -2567,30 +2865,57 @@ async function postFranklinClassify(payload: {
     reference_version: 'hg19' | 'hg38';
   };
   transcript?: string;
-}): Promise<FranklinClassifyApiResponse | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+}): Promise<FranklinPostResult> {
+  const releaseSem = await franklinSemaphore.acquire();
   try {
-    const resp = await fetch(FRANKLIN_API_CLASSIFY_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Origin: 'https://franklin.genoox.com',
-        Referer: 'https://franklin.genoox.com/',
-        'User-Agent': USER_AGENT,
-      },
-      body: JSON.stringify(payload),
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as FranklinClassifyApiResponse;
-    if (!data || typeof data !== 'object' || !data.classification) return null;
-    return data;
-  } catch {
-    clearTimeout(timer);
-    return null;
+    emitQueryStage('franklin');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await waitForFranklinSlot();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      try {
+        const resp = await fetch(FRANKLIN_API_CLASSIFY_URL, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Origin: 'https://franklin.genoox.com',
+            Referer: 'https://franklin.genoox.com/',
+            'User-Agent': USER_AGENT,
+          },
+          body: JSON.stringify(payload),
+        });
+        clearTimeout(timer);
+
+        if (resp.status === 429 || resp.status >= 500) {
+          const waitMs = parseRetryAfterMs(resp.headers.get('retry-after'), 1500, 4000);
+          franklinBackoffUntil = Math.max(franklinBackoffUntil, Date.now() + waitMs);
+          if (attempt === 0) {
+            await sleep(waitMs);
+            continue;
+          }
+          return { data: null, transientError: true };
+        }
+
+        if (!resp.ok) {
+          return { data: null, transientError: false };
+        }
+
+        const data = (await resp.json()) as FranklinClassifyApiResponse;
+        if (!data || typeof data !== 'object' || !data.classification) {
+          return { data: null, transientError: false };
+        }
+        return { data, transientError: false };
+      } catch {
+        clearTimeout(timer);
+        // Timeout or connection reset: fail fast instead of stalling the batch
+        return { data: null, transientError: true };
+      }
+    }
+    return { data: null, transientError: true };
+  } finally {
+    releaseSem();
   }
 }
 
@@ -2626,15 +2951,20 @@ async function fetchFranklinClassification(
       reference_version: buildSuffix,
     };
 
-    // Pass transcript when available, and retry without transcript if Franklin rejects the specific version
+    // Pass transcript when available; only retry without transcript if Franklin cleanly rejected the specific version
+    // (skip redundant retry on network timeout / 429 / 5xx to avoid doubling latency).
+    let hadTransientError = false;
     if (transcript && /^N[MR]_/i.test(transcript)) {
-      franklinData = await postFranklinClassify({
+      const first = await postFranklinClassify({
         variant: baseVariant,
         transcript,
       });
+      franklinData = first.data;
+      hadTransientError = first.transientError;
     }
-    if (!franklinData) {
-      franklinData = await postFranklinClassify({ variant: baseVariant });
+    if (!franklinData && !hadTransientError) {
+      const fallback = await postFranklinClassify({ variant: baseVariant });
+      franklinData = fallback.data;
     }
   }
 
@@ -2950,6 +3280,17 @@ async function resolveTranscriptByRefNucleotide(
   requestApiKey?: string
 ): Promise<RefNucleotideTranscriptResolution> {
   const catalog = await getGeneTranscriptCatalog(gene);
+  if (catalog.failedReason?.includes('Ensembl returned no gene identifier')) {
+    return {
+      resolvedTranscript: '',
+      transcriptSource: 'No resuelto',
+      proteinCheckStatus: 'not_matched',
+      proteinCheckNote: catalog.failedReason,
+      discardedTranscripts: [],
+      vepCoords: null,
+      hadTransientError: false,
+    };
+  }
   const intronicAnchor = parseIntronicAnchor(normalizedHgvs);
   const codingAnchor = intronicAnchor ? null : parseCodingRefAnchor(normalizedHgvs);
   const hadTransientError = Boolean(
@@ -3248,26 +3589,33 @@ async function resolveTranscriptByRefNucleotide(
     }
   }
 
-  for (const cand of vepCandidates) {
-    const vep = await resolveWithEnsemblVep(gene, cand.nm, normalizedHgvs, {
-      strictTranscript: true,
-    });
-    if (vep) {
-      return {
-        resolvedTranscript: cand.nm,
-        transcriptSource: cand.source,
-        proteinCheckStatus: 'matched',
-        proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in ${cand.nm} (${cand.source}).`,
-        maneWarning:
-          cand.source === 'MANE Select (Ensembl)'
-            ? `No transcript specified: reference nucleotide verified in ${cand.source} (${cand.nm}).`
-            : `No transcript specified: resolved hierarchically to ${cand.source} (${cand.nm}) after verifying the reference nucleotide.`,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
-        hadTransientError,
-        vepCoords: vep,
-      };
+  if (vepCandidates.length > 0) {
+    // Probe candidates with bounded concurrency (3) on faster GRCh38 Ensembl REST while evaluating results in strict hierarchical order
+    const probed = await mapWithConcurrency(vepCandidates, 3, async (cand) => ({
+      cand,
+      vep: await resolveWithEnsemblVep(gene, cand.nm, normalizedHgvs, {
+        genomeBuild: 'GRCh38',
+        strictTranscript: true,
+      }),
+    }));
+    for (const { cand, vep } of probed) {
+      if (vep) {
+        return {
+          resolvedTranscript: cand.nm,
+          transcriptSource: cand.source,
+          proteinCheckStatus: 'matched',
+          proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in ${cand.nm} (${cand.source}).`,
+          maneWarning:
+            cand.source === 'MANE Select (Ensembl)'
+              ? `No transcript specified: reference nucleotide verified in ${cand.source} (${cand.nm}).`
+              : `No transcript specified: resolved hierarchically to ${cand.source} (${cand.nm}) after verifying the reference nucleotide.`,
+          discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+          hadTransientError,
+          vepCoords: vep,
+        };
+      }
+      addDiscarded(cand.nm, `no ref match at ${normalizedHgvs}`);
     }
-    addDiscarded(cand.nm, `no ref match at ${normalizedHgvs}`);
   }
 
   // Last-resort curated NCBI RefSeq transcripts not present in Ensembl geometries
@@ -3284,24 +3632,30 @@ async function resolveTranscriptByRefNucleotide(
     (nm) => !testedBases.has(parseTranscriptVersion(nm).base)
   );
 
-  for (const nm of extraNcbi) {
-    const { source } = scoreTranscriptCandidate(nm, catalog);
-    const vep = await resolveWithEnsemblVep(gene, nm, normalizedHgvs, {
-      strictTranscript: true,
-    });
-    if (vep) {
-      return {
-        resolvedTranscript: nm,
-        transcriptSource: source,
-        proteinCheckStatus: 'matched',
-        proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in NCBI RefSeq transcript ${nm} (${source}).`,
-        maneWarning: `No transcript specified: no primary transcript matched the ref nucleotide; resolved to ${nm} (${source}).`,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
-        hadTransientError,
-        vepCoords: vep,
-      };
+  if (extraNcbi.length > 0) {
+    const probedExtra = await mapWithConcurrency(extraNcbi, 3, async (nm) => ({
+      nm,
+      vep: await resolveWithEnsemblVep(gene, nm, normalizedHgvs, {
+        genomeBuild: 'GRCh38',
+        strictTranscript: true,
+      }),
+    }));
+    for (const { nm, vep } of probedExtra) {
+      if (vep) {
+        const { source } = scoreTranscriptCandidate(nm, catalog);
+        return {
+          resolvedTranscript: nm,
+          transcriptSource: source,
+          proteinCheckStatus: 'matched',
+          proteinCheckNote: `Hierarchical mapping (2-col): reference nucleotide verified in NCBI RefSeq transcript ${nm} (${source}).`,
+          maneWarning: `No transcript specified: no primary transcript matched the ref nucleotide; resolved to ${nm} (${source}).`,
+          discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+          hadTransientError,
+          vepCoords: vep,
+        };
+      }
+      addDiscarded(nm, `incompatible ref at ${normalizedHgvs}`);
     }
-    addDiscarded(nm, `incompatible ref at ${normalizedHgvs}`);
   }
 
   const refDesc = codingAnchor?.refAllele
@@ -3360,6 +3714,18 @@ async function resolveTranscriptByProteinChange(
   }
 
   const catalog = await getGeneTranscriptCatalog(gene);
+  if (catalog.failedReason?.includes('Ensembl returned no gene identifier')) {
+    return {
+      resolvedTranscript: '',
+      transcriptSource: 'No resuelto',
+      proteinCheckStatus: 'not_matched',
+      proteinCheckNote: catalog.failedReason,
+      discardedTranscripts: [],
+      clinvarMatch: null,
+      vepCoords: null,
+      hadTransientError: false,
+    };
+  }
   let hadTransientError = Boolean(
     catalog.failedReason && /saturated|rate|network|service|timeout|saturado|red|servicio/i.test(catalog.failedReason)
   );
@@ -3952,6 +4318,7 @@ async function resolveTranscriptByProteinChange(
       pos: coords.pos,
       ref: coords.ref,
       alt: coords.alt,
+      genomeBuild: 'GRCh38',
       consequence: tc?.consequence_terms?.[0] || hit.most_severe_consequence || 'unknown',
       impact: tc?.impact || 'MODIFIER',
       spliceAiMax: null,
@@ -4389,93 +4756,66 @@ async function fetchClinVarByVariationId(
   return { variationId, summary: rec };
 }
 
-async function resolveGenomicWithEnsemblVep(
-  chr: string,
-  pos: number,
-  ref: string,
-  alt: string,
-  genomeBuild: GenomeBuild,
-  options?: { includePredictors?: boolean; includeSpliceAi?: boolean }
-): Promise<{
+interface GenomicVepMappedResult {
   vep: VepGenomicResolution;
   gene: string;
   transcript: string;
   transcriptSource: TranscriptSource;
   hgvsc: string;
   isNearIntronic: boolean;
-} | null> {
-  const ensemblHost = genomeBuild === 'GRCh37' ? ENSEMBL_GRCH37_BASE : ENSEMBL_BASE;
-  const includePredictors = options?.includePredictors === true;
-  const includeSpliceAi = includePredictors && options?.includeSpliceAi === true;
-  const maneParam = genomeBuild === 'GRCh38' ? '&mane=1' : '';
-  const predictorParams = includePredictors
-    ? genomeBuild === 'GRCh38'
-      ? `&CADD=1&AlphaMissense=1${includeSpliceAi ? '&SpliceAI=1' : ''}`
-      : '&CADD=1'
-    : '';
+}
 
-  interface GenomicVepItem {
-    seq_region_name?: string;
-    start?: number;
-    end?: number;
-    strand?: number;
-    allele_string?: string;
-    vcf_string?: string;
-    most_severe_consequence?: string;
-    transcript_consequences?: Array<{
-      gene_symbol?: string;
-      transcript_id?: string;
-      biotype?: string;
-      mane_select?: string;
-      mane_plus_clinical?: string;
-      canonical?: number;
-      consequence_terms?: string[];
-      impact?: string;
-      hgvsc?: string;
-      hgvsp?: string;
-      cadd_phred?: number;
-      alphamissense?: { am_pathogenicity?: number };
-      spliceai?: {
-        DS_AG?: number;
-        DS_AL?: number;
-        DS_DG?: number;
-        DS_DL?: number;
-      };
-    }>;
-  }
+interface GenomicVepItem {
+  input?: string;
+  seq_region_name?: string;
+  start?: number;
+  end?: number;
+  strand?: number;
+  allele_string?: string;
+  vcf_string?: string;
+  most_severe_consequence?: string;
+  transcript_consequences?: Array<{
+    gene_symbol?: string;
+    transcript_id?: string;
+    biotype?: string;
+    mane_select?: string;
+    mane_plus_clinical?: string;
+    canonical?: number;
+    consequence_terms?: string[];
+    impact?: string;
+    hgvsc?: string;
+    hgvsp?: string;
+    cadd_phred?: number;
+    alphamissense?: { am_pathogenicity?: number };
+    spliceai?: {
+      DS_AG?: number;
+      DS_AL?: number;
+      DS_DG?: number;
+      DS_DL?: number;
+    };
+  }>;
+}
 
-  const url = `${ensemblHost}/vep/human/region?hgvs=1&canonical=1${maneParam}&refseq=1&vcf_string=1${predictorParams}`;
-  let data: GenomicVepItem[] | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), includePredictors ? 15000 : 12000);
-      const resp = await fetch(url, {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'User-Agent': 'SNVReClass/1.0 (bioinformatics@snvreclass.local)',
-        },
-        body: JSON.stringify({ variants: [`${chr} ${pos} . ${ref} ${alt} . . .`] }),
-      });
-      clearTimeout(timer);
-      if (resp.ok) {
-        data = (await resp.json()) as GenomicVepItem[];
-        break;
-      }
-      if (resp.status !== 429 && resp.status < 500) break;
-    } catch {
-      data = null;
-    }
-    if (attempt === 0) {
-      await new Promise((r) => setTimeout(r, 600));
-    }
-  }
+const vepRegionMemCache = new Map<string, { data: GenomicVepMappedResult; fetchedAt: number }>();
 
-  if (!Array.isArray(data) || data.length === 0) return null;
-  const hit = data[0];
+function makeVepRegionCacheKey(
+  genomeBuild: GenomeBuild,
+  chr: string,
+  pos: number,
+  ref: string,
+  alt: string
+): string {
+  return `${genomeBuild}|${chr.replace(/^chr/i, '').toUpperCase()}|${pos}|${ref.toUpperCase()}|${alt.toUpperCase()}`;
+}
+
+async function parseGenomicVepHit(
+  hit: GenomicVepItem,
+  chr: string,
+  pos: number,
+  ref: string,
+  alt: string,
+  genomeBuild: GenomeBuild
+): Promise<GenomicVepMappedResult> {
   const tcs = hit.transcript_consequences ?? [];
 
   // Rank transcript consequences strictly: MANE Select -> MANE Plus Clinical -> Canonical NM_ -> Protein-coding NM_ -> Canonical -> First
@@ -4524,37 +4864,15 @@ async function resolveGenomicWithEnsemblVep(
     normalizedHgvsInfo.isNearIntronic ||
     (bestTc?.consequence_terms ?? []).some((t) => /splice|intron/i.test(t));
 
-  let spliceAiMax: number | null = null;
-  if (includeSpliceAi && bestTc?.spliceai) {
-    const scores = [
-      bestTc.spliceai.DS_AG,
-      bestTc.spliceai.DS_AL,
-      bestTc.spliceai.DS_DG,
-      bestTc.spliceai.DS_DL,
-    ].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    if (scores.length > 0) spliceAiMax = Math.max(...scores);
-  }
-
-  // On GRCh37, supplement SpliceAI delta from GRCh38 VEP if intronic & predictors requested
-  if (includeSpliceAi && genomeBuild === 'GRCh37' && spliceAiMax === null && transcript && hgvsc) {
-    const grch38Sup = await resolveWithEnsemblVep(gene, transcript, normalizedHgvsInfo.normalized, {
-      includePredictors: true,
-      includeSpliceAi: true,
-      genomeBuild: 'GRCh38',
-    });
-    if (grch38Sup?.spliceAiMax !== null && grch38Sup?.spliceAiMax !== undefined) {
-      spliceAiMax = grch38Sup.spliceAiMax;
-    }
-  }
-
   const vep: VepGenomicResolution = {
     chr,
     pos,
     ref,
     alt,
+    genomeBuild,
     consequence,
     impact: bestTc?.impact || 'MODIFIER',
-    spliceAiMax,
+    spliceAiMax: null,
     caddPhred: typeof bestTc?.cadd_phred === 'number' ? bestTc.cadd_phred : null,
     alphaMissense:
       typeof bestTc?.alphamissense?.am_pathogenicity === 'number'
@@ -4572,6 +4890,120 @@ async function resolveGenomicWithEnsemblVep(
     hgvsc: normalizedHgvsInfo.normalized,
     isNearIntronic,
   };
+}
+
+// Batch-prefetch up to 30 genomic coordinates in a single Ensembl POST /vep/human/region call (Ensembl cap: 200).
+// Populates vepRegionMemCache so subsequent /api/annotate calls resolve VEP in 0 ms without extra HTTP calls.
+export async function prefetchGenomicWithEnsemblVepBatch(
+  variants: Array<{ chrom: string; pos: string | number; ref: string; alt: string }>,
+  genomeBuild: GenomeBuild,
+  cacheScopeId?: string,
+  bypassCache = false
+): Promise<{ requested: number; prefetched: number; skippedCached: number }> {
+  const scopedCache = getScopedVariantCache(cacheScopeId ?? resolveCacheScopeId());
+  const ensemblHost = genomeBuild === 'GRCh37' ? ENSEMBL_GRCH37_BASE : ENSEMBL_BASE;
+  const maneParam = genomeBuild === 'GRCh38' ? '&mane=1' : '';
+  const url = `${ensemblHost}/vep/human/region?hgvs=1&canonical=1${maneParam}&refseq=1&vcf_string=1`;
+
+  const toQuery: Array<{ chr: string; pos: number; ref: string; alt: string; vcfLine: string; memKey: string }> = [];
+  const seenKeys = new Set<string>();
+  let skippedCached = 0;
+
+  for (const raw of variants) {
+    const parsed = normalizeGenomicCoords(raw.chrom, String(raw.pos), raw.ref, raw.alt);
+    if (!parsed) continue;
+    const fullCacheKey = `v22|${genomeBuild}|4col_genomic|${parsed.chr}|${parsed.pos}|${parsed.ref}|${parsed.alt}`;
+    if (!bypassCache && scopedCache.get(fullCacheKey)) {
+      skippedCached += 1;
+      continue;
+    }
+    const memKey = makeVepRegionCacheKey(genomeBuild, parsed.chr, parsed.pos, parsed.ref, parsed.alt);
+    if (seenKeys.has(memKey)) continue;
+    seenKeys.add(memKey);
+    const existingMem = vepRegionMemCache.get(memKey);
+    if (existingMem && Date.now() - existingMem.fetchedAt < VEP_MEM_CACHE_TTL_MS) {
+      skippedCached += 1;
+      continue;
+    }
+    toQuery.push({
+      ...parsed,
+      vcfLine: `${parsed.chr} ${parsed.pos} . ${parsed.ref} ${parsed.alt} . . .`,
+      memKey,
+    });
+  }
+
+  let prefetched = 0;
+  // Send chunks of 30 variants per POST (conservative size for low latency, far below Ensembl's 200-variant limit)
+  const chunkSize = genomeBuild === 'GRCh37' ? 20 : 30;
+  for (let offset = 0; offset < toQuery.length; offset += chunkSize) {
+    const batchStage: QueryStage =
+      genomeBuild === 'GRCh37' ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38';
+    emitQueryStage(batchStage);
+    const chunk = toQuery.slice(offset, offset + chunkSize);
+    const res = await safeEnsemblPostJson<GenomicVepItem[]>(
+      url,
+      { variants: chunk.map((c) => c.vcfLine) },
+      18000,
+      2,
+      batchStage
+    );
+    const data = res.data;
+    if (!Array.isArray(data) || data.length === 0) continue;
+
+    const byInput = new Map<string, (typeof chunk)[number]>();
+    for (const item of chunk) {
+      byInput.set(item.vcfLine, item);
+    }
+
+    for (let i = 0; i < data.length; i++) {
+      const hit = data[i];
+      const matchedItem = (hit.input ? byInput.get(hit.input.trim()) : undefined) ?? (data.length === chunk.length ? chunk[i] : undefined);
+      if (!matchedItem) continue;
+      const mapped = await parseGenomicVepHit(
+        hit,
+        matchedItem.chr,
+        matchedItem.pos,
+        matchedItem.ref,
+        matchedItem.alt,
+        genomeBuild
+      );
+      setBoundedMapEntry(vepRegionMemCache, matchedItem.memKey, { data: mapped, fetchedAt: Date.now() }, 3000);
+      prefetched += 1;
+    }
+  }
+
+  return { requested: toQuery.length, prefetched, skippedCached };
+}
+
+async function resolveGenomicWithEnsemblVep(
+  chr: string,
+  pos: number,
+  ref: string,
+  alt: string,
+  genomeBuild: GenomeBuild
+): Promise<GenomicVepMappedResult | null> {
+  const memKey = makeVepRegionCacheKey(genomeBuild, chr, pos, ref, alt);
+  const cached = vepRegionMemCache.get(memKey);
+  if (cached && Date.now() - cached.fetchedAt < VEP_MEM_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const ensemblHost = genomeBuild === 'GRCh37' ? ENSEMBL_GRCH37_BASE : ENSEMBL_BASE;
+  const maneParam = genomeBuild === 'GRCh38' ? '&mane=1' : '';
+  const url = `${ensemblHost}/vep/human/region?hgvs=1&canonical=1${maneParam}&refseq=1&vcf_string=1`;
+
+  const res = await safeEnsemblPostJson<GenomicVepItem[]>(
+    url,
+    { variants: [`${chr} ${pos} . ${ref} ${alt} . . .`] },
+    10000,
+    2
+  );
+  const data = res.data;
+  if (!Array.isArray(data) || data.length === 0) return null;
+
+  const mapped = await parseGenomicVepHit(data[0], chr, pos, ref, alt, genomeBuild);
+  setBoundedMapEntry(vepRegionMemCache, memKey, { data: mapped, fetchedAt: Date.now() }, 3000);
+  return mapped;
 }
 
 async function searchClinVarByGenomicCoords(
@@ -4797,8 +5229,8 @@ export async function annotateVariant(params: {
         transcriptSource: 'No resuelto',
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: 'ClinVar ID inexistente',
+        verdictRawEn: 'Non-existent ClinVar ID',
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -4832,8 +5264,8 @@ export async function annotateVariant(params: {
         proteinCheckNote: `ClinVar Variation ID ${cleanId} record was not found in NCBI.`,
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: 'ClinVar ID inexistente',
+        verdictRawEn: 'Non-existent ClinVar ID',
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -4887,8 +5319,8 @@ export async function annotateVariant(params: {
         transcriptSource: 'No resuelto',
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: 'Coordenada cromosómica inexistente',
+        verdictRawEn: 'Non-existent chromosomal coordinate',
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -4908,14 +5340,13 @@ export async function annotateVariant(params: {
       }
     }
 
-    // Step 1: Map VCF coordinates in exact selected assembly (GRCh37 or GRCh38) via Ensembl VEP
+    // Step 1: Map VCF coordinates in exact selected assembly (GRCh37 or GRCh38) via Ensembl VEP (uses batch-prefetched memory cache when available)
     const vepGenomic = await resolveGenomicWithEnsemblVep(
       parsedCoords.chr,
       parsedCoords.pos,
       parsedCoords.ref,
       parsedCoords.alt,
-      genomeBuild,
-      { includePredictors: false }
+      genomeBuild
     );
 
     if (vepGenomic) {
@@ -4972,26 +5403,17 @@ export async function annotateVariant(params: {
       }
     }
 
-    // If not in ClinVar and VEP mapped the coordinate, enrich with real CADD/AlphaMissense/(SpliceAI) predictors in the exact build
-    if (!clinvarMatch && vepCoords) {
-      const enrichedGenomic = await resolveGenomicWithEnsemblVep(
-        parsedCoords.chr,
-        parsedCoords.pos,
-        parsedCoords.ref,
-        parsedCoords.alt,
-        genomeBuild,
-        { includePredictors: true, includeSpliceAi: isNearIntronic }
-      );
-      if (enrichedGenomic) {
-        vepCoords = enrichedGenomic.vep;
-      }
-    }
+    // No redundant second VEP predictor call needed: Franklin API computes ACMG criteria directly from genomic coordinates
     vepAttempted = true;
   } else {
     // ---------------------------------------------------------------------------
     // Standard HGVS.c modes: 3col_transcript, 3col_protein, 2col_mane
     // ---------------------------------------------------------------------------
-    if (!isValidHgncSymbol(params.gene) || !isValidHgvsSyntax(params.hgvs)) {
+    const validGene = isValidHgncSymbol(params.gene);
+    const validHgvs = isValidHgvsSyntax(params.hgvs);
+    if (!validGene || !validHgvs) {
+      const errEs = !validGene ? 'Símbolo HGNC no válido' : 'Sintaxis HGVS no válida';
+      const errEn = !validGene ? 'Invalid HGNC symbol' : 'Invalid HGVS syntax';
       return {
         cacheKey: `invalid|${gene}|${params.hgvs.trim()}`,
         gene,
@@ -5004,8 +5426,8 @@ export async function annotateVariant(params: {
         transcriptSource: 'No resuelto',
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: errEs,
+        verdictRawEn: errEn,
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -5095,6 +5517,21 @@ export async function annotateVariant(params: {
       console.info(
         `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> not_matched${failFastCode ? ` [${failFastCode}]` : ''} in ${elapsedMs}ms`
       );
+      const isUnknownHgnc = (protRes.proteinCheckNote || '').includes(
+        'Ensembl returned no gene identifier'
+      );
+      const isCodingProteinCheck =
+        Boolean(inputProteinChange) && parseIntronicAnchor(normalizedHgvs) === null;
+      const noMatchErrEs = isUnknownHgnc
+        ? 'Símbolo HGNC no válido'
+        : isCodingProteinCheck
+          ? 'Sin coincidencia proteica'
+          : 'Sin coincidencia en tránscrito';
+      const noMatchErrEn = isUnknownHgnc
+        ? 'Invalid HGNC symbol'
+        : isCodingProteinCheck
+          ? 'No protein match'
+          : 'No transcript match';
       const noMatchResult: VariantAnnotationResult = {
         cacheKey,
         gene,
@@ -5112,8 +5549,8 @@ export async function annotateVariant(params: {
         discardedTranscripts: protRes.discardedTranscripts,
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: noMatchErrEs,
+        verdictRawEn: noMatchErrEn,
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -5159,6 +5596,9 @@ export async function annotateVariant(params: {
       console.info(
         `[annotate] ${gene} ${normalizedHgvs} (${isThreePrimeUtrMode ? '3_PRIME_UTR' : '2col_mane'}) -> ref_not_matched in ${elapsedMs}ms`
       );
+      const isUnknownHgncRef = (proteinCheckNote || '').includes(
+        'Ensembl returned no gene identifier'
+      );
       const noMatchResult: VariantAnnotationResult = {
         cacheKey,
         gene,
@@ -5175,8 +5615,8 @@ export async function annotateVariant(params: {
         discardedTranscripts: refRes.discardedTranscripts,
         foundInClinVar: false,
         category: 'not_found',
-        verdictLabelEs: '',
-        verdictRawEn: '',
+        verdictLabelEs: isUnknownHgncRef ? 'Símbolo HGNC no válido' : 'Sin coincidencia de nucleótido ref',
+        verdictRawEn: isUnknownHgncRef ? 'Invalid HGNC symbol' : 'No reference nucleotide match',
         verdictDate: '',
         reviewStatusEn: '',
         reviewStrengthLabel: '',
@@ -5221,7 +5661,7 @@ export async function annotateVariant(params: {
     }
   }
 
-  let vepCoordsBuild: GenomeBuild = genomeBuild;
+  let vepCoordsBuild: GenomeBuild = vepCoords?.genomeBuild ?? genomeBuild;
 
   // If not found by HGVS directly (e.g. transcript version changed or intronic offset shifted), resolve GRCh38 via VEP and retry ClinVar
   if (!clinvarMatch && !vepCoords) {
@@ -5231,7 +5671,7 @@ export async function annotateVariant(params: {
         genomeBuild: 'GRCh38',
         strictTranscript: params.mode === '2col_mane',
       });
-      if (vepCoords) vepCoordsBuild = 'GRCh38';
+      if (vepCoords) vepCoordsBuild = vepCoords.genomeBuild;
       // In 2-column mode, if resolved transcript failed to map in VEP/ClinVar, retrospectively try up to 3 prior versions
       if (
         !vepCoords &&
@@ -5250,7 +5690,7 @@ export async function annotateVariant(params: {
             });
             if (prevVep) {
               vepCoords = prevVep;
-              vepCoordsBuild = 'GRCh38';
+              vepCoordsBuild = prevVep.genomeBuild;
               resolvedTranscript = prevMane;
               transcriptSource = 'MANE Select (versión previa)';
               maneWarning = `Did not match the latest MANE Select; resolved retrospectively on previous version (${prevMane}).`;
@@ -5390,14 +5830,14 @@ export async function annotateVariant(params: {
       strictTranscript: params.mode === '2col_mane',
     });
     if (vepCoords) {
-      vepCoordsBuild = genomeBuild;
+      vepCoordsBuild = vepCoords.genomeBuild;
     } else if (genomeBuild === 'GRCh37') {
       // Newer RefSeq isoforms (e.g. NM_001407...) may only exist on GRCh38 VEP
       vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
         genomeBuild: 'GRCh38',
         strictTranscript: params.mode === '2col_mane',
       });
-      if (vepCoords) vepCoordsBuild = 'GRCh38';
+      if (vepCoords) vepCoordsBuild = vepCoords.genomeBuild;
     }
   } else if (params.mode !== '4col_genomic' && vepCoords && vepCoordsBuild !== genomeBuild) {
     const remapped = await resolveWithEnsemblVep(
@@ -5410,19 +5850,47 @@ export async function annotateVariant(params: {
       }
     );
     if (remapped) {
-      vepCoordsBuild = genomeBuild;
+      vepCoordsBuild = remapped.genomeBuild;
       vepCoords = {
         ...vepCoords,
         chr: remapped.chr,
         pos: remapped.pos,
         ref: remapped.ref,
         alt: remapped.alt,
+        genomeBuild: remapped.genomeBuild,
         consequence: remapped.consequence || vepCoords.consequence,
       };
     }
   }
 
   if (!vepCoords) {
+    let notFoundEs = 'Variante no mapeable en Ensembl/ClinVar';
+    let notFoundEn = 'Variant unmappable in Ensembl/ClinVar';
+    if (params.mode === '4col_genomic') {
+      notFoundEs = 'Coordenada cromosómica inexistente';
+      notFoundEn = 'Non-existent chromosomal coordinate';
+    } else {
+      let unknownHgnc =
+        (maneWarning || '').includes('Ensembl returned no gene identifier') ||
+        (proteinCheckNote || '').includes('Ensembl returned no gene identifier');
+      if (!unknownHgnc && params.mode === '3col_transcript' && gene) {
+        try {
+          const catCheck = await getGeneTranscriptCatalog(gene);
+          if (catCheck.failedReason?.includes('Ensembl returned no gene identifier')) {
+            unknownHgnc = true;
+          }
+        } catch {
+          // ignore transient check failure
+        }
+      }
+      if (unknownHgnc) {
+        notFoundEs = 'Símbolo HGNC no válido';
+        notFoundEn = 'Invalid HGNC symbol';
+      } else if (params.mode === '3col_transcript') {
+        notFoundEs = 'Variante o tránscrito no encontrado';
+        notFoundEn = 'Variant or transcript not found';
+      }
+    }
     return {
       cacheKey,
       gene,
@@ -5440,8 +5908,8 @@ export async function annotateVariant(params: {
       maneWarning,
       foundInClinVar: false,
       category: 'not_found',
-      verdictLabelEs: '',
-      verdictRawEn: '',
+      verdictLabelEs: notFoundEs,
+      verdictRawEn: notFoundEn,
       verdictDate: '',
       reviewStatusEn: '',
       reviewStrengthLabel: '',
