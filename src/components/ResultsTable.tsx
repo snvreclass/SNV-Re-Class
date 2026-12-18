@@ -41,6 +41,9 @@ type ResultFilterType =
   | 'reclassified'
   | 'not_reclassified'
   | 'current_classification'
+  | 'gene'
+  | 'transcript'
+  | 'chromosome'
   | 'mapped'
   | 'in_progress'
   | 'clinvar_source'
@@ -55,6 +58,9 @@ interface FilterRule {
   type: ResultFilterType;
   prevVerdictTier: PrevVerdictMappedTier;
   currentTier: CurrentClassificationTier;
+  geneQuery: string;
+  transcriptQuery: string;
+  chromosomeValue: string;
 }
 
 let filterRuleSeq = 1;
@@ -66,6 +72,9 @@ function createEmptyFilterRule(combinator: FilterCombinator = 'AND'): FilterRule
     type: 'none',
     prevVerdictTier: '',
     currentTier: '',
+    geneQuery: '',
+    transcriptQuery: '',
+    chromosomeValue: '',
   };
 }
 
@@ -343,6 +352,71 @@ function isFranklinSourceRow(row: AnnotatedRow): boolean {
   return row.status === 'done' && row.result?.category === 'franklin';
 }
 
+const CANONICAL_CHROMOSOMES: readonly string[] = [
+  '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12',
+  '13', '14', '15', '16', '17', '18', '19', '20', '21', '22',
+  'X', 'Y', 'MT',
+];
+
+function normalizeChromosomeValue(raw?: string | null): string {
+  if (!raw) return '';
+  const clean = raw.trim().replace(/^chr/i, '').toUpperCase();
+  const normalized = clean === 'M' ? 'MT' : clean;
+  return /^(?:[1-9]|1[0-9]|2[0-2]|X|Y|MT)$/.test(normalized) ? normalized : '';
+}
+
+function getRowChromosome(row: AnnotatedRow): string {
+  const direct = normalizeChromosomeValue(row.result?.chromosome || row.input.chrom);
+  if (direct) return direct;
+
+  const genomicKey = row.result?.franklinResult?.genomicKey || '';
+  const keyMatch = genomicKey.match(/^(?:chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)(?:[-:_]|$)/i);
+  if (keyMatch) {
+    return normalizeChromosomeValue(keyMatch[1]);
+  }
+
+  const compact = row.input.genomicCompact || '';
+  const compactMatch = compact.match(/^(?:chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)\s*[:\-_\s]/i);
+  if (compactMatch) {
+    return normalizeChromosomeValue(compactMatch[1]);
+  }
+
+  const allCols = { ...(row.input.originalColumns || {}), ...(row.input.extraColumns || {}) };
+  for (const [colName, colVal] of Object.entries(allCols)) {
+    if (/^(?:chr|chrom|chromosome|cromosoma|chromosom|cromossoma)$/i.test(colName.trim())) {
+      const fromCol = normalizeChromosomeValue(colVal);
+      if (fromCol) return fromCol;
+    }
+  }
+  return '';
+}
+
+function getRowGeneCandidates(row: AnnotatedRow): string[] {
+  const vals = [row.result?.gene, row.input.gene]
+    .map((v) => (v || '').trim().toUpperCase())
+    .filter((v) => v && !/^CHR(?:[1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/i.test(v) && !/^CLINVAR:/i.test(v));
+  return Array.from(new Set(vals));
+}
+
+function getRowTranscriptCandidates(row: AnnotatedRow): string[] {
+  const vals = [
+    row.result?.resolvedTranscript,
+    row.result?.inputTranscript,
+    row.result?.franklinResult?.franklinTranscript,
+    row.input.transcript,
+  ]
+    .map((v) => (v || '').trim().toUpperCase())
+    .filter((v) => v && v !== '—' && v !== 'SIN COINCIDENCIA');
+  return Array.from(new Set(vals));
+}
+
+function splitFilterTokens(raw: string): string[] {
+  return raw
+    .split(/[,;|\s]+/)
+    .map((t) => t.trim().toUpperCase())
+    .filter(Boolean);
+}
+
 function isRuleActive(rule: FilterRule, hasConfiguredPrevVerdict: boolean): boolean {
   switch (rule.type) {
     case 'prev_verdict_mapped':
@@ -358,6 +432,12 @@ function isRuleActive(rule: FilterRule, hasConfiguredPrevVerdict: boolean): bool
       return true;
     case 'current_classification':
       return rule.currentTier !== '';
+    case 'gene':
+      return rule.geneQuery.trim().length > 0;
+    case 'transcript':
+      return rule.transcriptQuery.trim().length > 0;
+    case 'chromosome':
+      return rule.chromosomeValue !== '';
     default:
       return false;
   }
@@ -383,6 +463,30 @@ function evaluateSingleRule(
       return isUnreclassifiedRow(row, extraColumnNames, prevVerdictMap);
     case 'current_classification':
       return getExactCurrentTier(row.result) === rule.currentTier;
+    case 'gene': {
+      const tokens = splitFilterTokens(rule.geneQuery);
+      if (tokens.length === 0) return true;
+      const rowGenes = getRowGeneCandidates(row);
+      if (rowGenes.length === 0) return false;
+      return tokens.some((tok) => rowGenes.some((g) => g === tok || g.includes(tok)));
+    }
+    case 'transcript': {
+      const tokens = splitFilterTokens(rule.transcriptQuery);
+      if (tokens.length === 0) return true;
+      const rowTxs = getRowTranscriptCandidates(row);
+      if (rowTxs.length === 0) return false;
+      return tokens.some((tok) => {
+        const tokBase = tok.split('.')[0];
+        return rowTxs.some((tx) => {
+          const txBase = tx.split('.')[0];
+          return tx === tok || tx.includes(tok) || (tok.indexOf('.') === -1 && txBase === tokBase);
+        });
+      });
+    }
+    case 'chromosome': {
+      const rowChr = getRowChromosome(row);
+      return rowChr !== '' && rowChr === normalizeChromosomeValue(rule.chromosomeValue);
+    }
     case 'mapped':
       return isMappedRow(row);
     case 'in_progress':
@@ -531,7 +635,24 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       unclassified: 0,
     };
 
+    const geneCounts: Record<string, number> = {};
+    const transcriptCounts: Record<string, number> = {};
+    const chromosomeCounts: Record<string, number> = {};
+
     for (const r of rows) {
+      const rowGenes = getRowGeneCandidates(r);
+      if (rowGenes[0]) {
+        geneCounts[rowGenes[0]] = (geneCounts[rowGenes[0]] || 0) + 1;
+      }
+      const rowTxs = getRowTranscriptCandidates(r);
+      if (rowTxs[0]) {
+        transcriptCounts[rowTxs[0]] = (transcriptCounts[rowTxs[0]] || 0) + 1;
+      }
+      const rowChr = getRowChromosome(r);
+      if (rowChr) {
+        chromosomeCounts[rowChr] = (chromosomeCounts[rowChr] || 0) + 1;
+      }
+
       const mappedPrev = classifyPreviousVerdict(
         getRawPrevVerdictValue(r, extraColumnNames),
         prevVerdictMap
@@ -575,6 +696,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         if (tier) tierCounts[tier] += 1;
       }
     }
+
+    const availableGenes = Object.keys(geneCounts).sort((a, b) => a.localeCompare(b));
+    const availableTranscripts = Object.keys(transcriptCounts).sort((a, b) => a.localeCompare(b));
+    const detectedChromosomes = CANONICAL_CHROMOSOMES.filter((c) => (chromosomeCounts[c] || 0) > 0);
+    const availableChromosomes =
+      detectedChromosomes.length > 0 ? detectedChromosomes : [...CANONICAL_CHROMOSOMES];
+
     return {
       total: rows.length,
       completed,
@@ -592,6 +720,12 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       unreclassified,
       tierCounts,
       prevTierCounts,
+      geneCounts,
+      transcriptCounts,
+      chromosomeCounts,
+      availableGenes,
+      availableTranscripts,
+      availableChromosomes,
     };
   }, [rows, extraColumnNames, prevVerdictMap]);
 
@@ -690,6 +824,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           type: nextType,
           prevVerdictTier: nextType === 'prev_verdict_mapped' ? rule.prevVerdictTier : '',
           currentTier: nextType === 'current_classification' ? rule.currentTier : '',
+          geneQuery: nextType === 'gene' ? rule.geneQuery : '',
+          transcriptQuery: nextType === 'transcript' ? rule.transcriptQuery : '',
+          chromosomeValue: nextType === 'chromosome' ? rule.chromosomeValue : '',
         };
       })
     );
@@ -834,6 +971,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   <option value="not_reclassified">{rT.filterNotReclassified(stats.unreclassified)}</option>
                   <option value="prev_verdict_mapped">{rT.filterPrevClass}</option>
                   <option value="current_classification">{rT.filterCurrentClass}</option>
+                  <option value="gene">{rT.filterGene}</option>
+                  <option value="transcript">{rT.filterTranscript}</option>
+                  <option value="chromosome">{rT.filterChromosome}</option>
                   <option value="mapping_errors">{rT.filterMappingErrors(stats.mappingErrors)}</option>
                 </select>
 
@@ -899,6 +1039,52 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                   </select>
                 )}
 
+                {rule.type === 'gene' && (
+                  <input
+                    type="text"
+                    list="results-filter-genes-datalist"
+                    aria-label={rT.filterGeneAria}
+                    value={rule.geneQuery}
+                    onChange={(e) =>
+                      handleUpdateFilterRule(rule.id, { geneQuery: e.target.value })
+                    }
+                    placeholder={rT.filterGenePlaceholder}
+                    className="w-48 px-2.5 py-1.5 text-xs font-mono font-medium bg-sky-100 border border-sky-300 rounded-md text-slate-900 placeholder:text-slate-500 placeholder:font-sans focus:outline-none focus:bg-sky-50 focus:ring-2 focus:ring-[#007A33]/20 focus:border-[#007A33]"
+                  />
+                )}
+
+                {rule.type === 'transcript' && (
+                  <input
+                    type="text"
+                    list="results-filter-transcripts-datalist"
+                    aria-label={rT.filterTranscriptAria}
+                    value={rule.transcriptQuery}
+                    onChange={(e) =>
+                      handleUpdateFilterRule(rule.id, { transcriptQuery: e.target.value })
+                    }
+                    placeholder={rT.filterTranscriptPlaceholder}
+                    className="w-52 px-2.5 py-1.5 text-xs font-mono font-medium bg-sky-100 border border-sky-300 rounded-md text-slate-900 placeholder:text-slate-500 placeholder:font-sans focus:outline-none focus:bg-sky-50 focus:ring-2 focus:ring-[#007A33]/20 focus:border-[#007A33]"
+                  />
+                )}
+
+                {rule.type === 'chromosome' && (
+                  <select
+                    aria-label={rT.selectChromosomeAria}
+                    value={rule.chromosomeValue}
+                    onChange={(e) =>
+                      handleUpdateFilterRule(rule.id, { chromosomeValue: e.target.value })
+                    }
+                    className="px-2.5 py-1.5 text-xs font-mono font-medium bg-sky-100 border border-sky-300 rounded-md text-slate-900 focus:outline-none focus:bg-sky-50 focus:ring-2 focus:ring-[#007A33]/20 focus:border-[#007A33]"
+                  >
+                    <option value="">{rT.selectChromosomePlaceholder}</option>
+                    {stats.availableChromosomes.map((chr) => (
+                      <option key={chr} value={chr}>
+                        chr{chr} ({stats.chromosomeCounts[chr] || 0})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
                 {filterRules.length > 1 && (
                   <button
                     type="button"
@@ -912,6 +1098,21 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 )}
               </div>
             ))}
+
+            <datalist id="results-filter-genes-datalist">
+              {stats.availableGenes.map((g) => (
+                <option key={g} value={g}>
+                  {g} ({stats.geneCounts[g]})
+                </option>
+              ))}
+            </datalist>
+            <datalist id="results-filter-transcripts-datalist">
+              {stats.availableTranscripts.map((tx) => (
+                <option key={tx} value={tx}>
+                  {tx} ({stats.transcriptCounts[tx]})
+                </option>
+              ))}
+            </datalist>
 
             {/* Filter builder controls: Add AND/OR condition, Center nomenclature button, Count & Reset */}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">

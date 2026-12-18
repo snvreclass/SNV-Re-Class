@@ -16,11 +16,9 @@ import {
   formatCompactGenomicString,
   getDefaultCoreColumns,
   getDefaultPrevVerdictColumn,
-  getSampleCsv,
   isValidHgvsSyntax,
   looksLikeTranscriptAccession,
   parseCompactGenomicString,
-  parseRawTextToTable,
   type TabularDataset,
 } from './utils/csvParser';
 import { exportResultsToExcel, type ExportRowPair } from './utils/excelExport';
@@ -75,9 +73,15 @@ function AppContent() {
   const [mode, setMode] = useState<InputMode>('3col_transcript');
   const [genomicFormat, setGenomicFormat] = useState<GenomicInputFormat>('4col_split');
   const [genomeBuild, setGenomeBuild] = useState<GenomeBuild>('GRCh37');
-  const [dataset, setDataset] = useState<TabularDataset>(() =>
-    parseRawTextToTable(getSampleCsv('3col_transcript', '4col_split', lang), '3col_transcript', false, '4col_split', lang)
-  );
+  const [dataset, setDataset] = useState<TabularDataset>(() => {
+    const prevCol = getDefaultPrevVerdictColumn(lang);
+    return {
+      coreColumnNames: getDefaultCoreColumns('3col_transcript', '4col_split', lang),
+      extraColumnNames: [prevCol],
+      rows: [createEmptyTabularRow([prevCol])],
+      warnings: [],
+    };
+  });
   const [delayMs, setDelayMs] = useState<number>(450);
   const [useNcbiApiKey, setUseNcbiApiKey] = useState<boolean>(false);
   const [isNcbiDrawerOpen, setIsNcbiDrawerOpen] = useState<boolean>(false);
@@ -747,7 +751,11 @@ function AppContent() {
   const formatRowActiveLabel = (input: VariantInputRow, activeMode: InputMode): string => {
     if (activeMode === '1col_clinvar') return `ClinVar ID ${input.clinvarId || input.hgvs}`;
     if (activeMode === '4col_genomic') {
-      return `chr${input.chrom || '?'}:${input.pos || '?'} ${input.ref || '?'}>${input.alt || '?'}`;
+      const refRaw = input.ref || '?';
+      const altRaw = input.alt || '?';
+      const refLabel = refRaw.length > 16 ? `${refRaw.slice(0, 10)}…(${refRaw.length}bp)` : refRaw;
+      const altLabel = altRaw.length > 16 ? `${altRaw.slice(0, 10)}…(${altRaw.length}bp)` : altRaw;
+      return `chr${input.chrom || '?'}:${input.pos || '?'} ${refLabel}>${altLabel}`;
     }
     return `${input.gene} ${input.hgvs}`;
   };

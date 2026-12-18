@@ -456,7 +456,7 @@ export function isValidGenomicPos(raw: string): boolean {
 
 export function isValidGenomicAllele(raw: string): boolean {
   const clean = raw.trim().toUpperCase();
-  return /^[ACGTN]{1,200}$/.test(clean);
+  return /^[ACGTN]{1,5000}$/.test(clean);
 }
 
 export function parseCompactGenomicString(
@@ -467,7 +467,7 @@ export function parseCompactGenomicString(
   // Accepts with or without chr, optional g., and standard separators (-, :, _, space, >, /):
   // e.g. chr17-41215948-G-A, 17-41215948-G-A, chr17:41215948:G:A, 17:41215948 G>A, chr17:g.41215948G>A, 13-32914437-GT-G
   const m = clean.match(
-    /^(?:chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)\s*[:\-_\s]\s*(?:g\.)?(\d[\d,]{0,12})\s*(?:[:\-_\s]\s*)?([ACGTN]{1,200})\s*(?:>|\/|[:\-_\s])\s*([ACGTN]{1,200})$/i
+    /^(?:chr)?([1-9]|1[0-9]|2[0-2]|X|Y|M|MT)\s*[:\-_\s]\s*(?:g\.)?(\d[\d,]{0,12})\s*(?:[:\-_\s]\s*)?([ACGTN]{1,5000})\s*(?:>|\/|[:\-_\s])\s*([ACGTN]{1,5000})$/i
   );
   if (!m) return null;
   const chrom = m[1].toUpperCase();

@@ -33,7 +33,7 @@ const NCBI_API_KEY_REGEX = /^[A-Za-z0-9_-]{8,80}$/;
 
 const CHROM_REGEX = /^(?:chr)?(?:[1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/i;
 const POS_REGEX = /^\d{1,10}$/;
-const ALLELE_REGEX = /^[ACGTNacgtn]{1,200}$/;
+const ALLELE_REGEX = /^[ACGTNacgtn]{1,5000}$/;
 const CLINVAR_ID_REGEX = /^(?:(?:VCV)?0*\d{1,12}(?:\.\d{1,4})?|https?:\/\/[^\s]*clinvar\/variation\/\d+\/?)$/i;
 const ROW_ID_REGEX = /^[A-Za-z0-9._-]{1,80}$/;
 

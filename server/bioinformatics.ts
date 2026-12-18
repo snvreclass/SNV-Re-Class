@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import type {
   AcmgCriterion,
@@ -5057,8 +5058,44 @@ function normalizeGenomicCoords(
   if (!Number.isFinite(pos) || pos <= 0 || pos > 300_000_000) return null;
   const ref = (rawRef || '').trim().toUpperCase();
   const alt = (rawAlt || '').trim().toUpperCase();
-  if (!/^[ACGT]{1,200}$/.test(ref) || !/^[ACGT]{1,200}$/.test(alt) || ref === alt) return null;
+  if (!/^[ACGTN]{1,5000}$/.test(ref) || !/^[ACGTN]{1,5000}$/.test(alt) || ref === alt) return null;
   return { chr, pos, ref, alt };
+}
+
+function normalizeChromosomeTag(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().replace(/^chr/i, '').toUpperCase();
+  const normalized = clean === 'M' ? 'MT' : clean;
+  return /^(?:[1-9]|1[0-9]|2[0-2]|X|Y|MT)$/.test(normalized) ? normalized : undefined;
+}
+
+function buildGenomicCacheKey(
+  genomeBuild: GenomeBuild,
+  chr: string,
+  pos: number,
+  ref: string,
+  alt: string
+): string {
+  if (ref.length + alt.length <= 140) {
+    return `v22|${genomeBuild}|4col_genomic|${chr}|${pos}|${ref}|${alt}`;
+  }
+  const digest = crypto.createHash('sha256').update(`${ref}|${alt}`).digest('hex').slice(0, 16);
+  return `v22|${genomeBuild}|4col_genomic|${chr}|${pos}|sha:${digest}`;
+}
+
+function formatFallbackGenomicHgvs(pos: number, ref: string, alt: string): string {
+  if (ref.length + alt.length <= 80) {
+    return `g.${pos}${ref}>${alt}`;
+  }
+  if (alt.length > ref.length && alt.startsWith(ref)) {
+    return `g.${pos}_${pos + 1}ins(${alt.length - ref.length}bp)`;
+  }
+  if (ref.length > alt.length && ref.startsWith(alt)) {
+    return `g.${pos + alt.length}_${pos + ref.length - 1}del(${ref.length - alt.length}bp)`;
+  }
+  const rShort = ref.length > 16 ? `${ref.slice(0, 12)}…(${ref.length}bp)` : ref;
+  const aShort = alt.length > 16 ? `${alt.slice(0, 12)}…(${alt.length}bp)` : alt;
+  return `g.${pos}${rShort}>${aShort}`;
 }
 
 function trimVcfToMinimalInterval(
@@ -5204,7 +5241,9 @@ async function parseGenomicVepHit(
     const colon = bestTc.hgvsc.indexOf(':');
     hgvsc = colon >= 0 ? bestTc.hgvsc.slice(colon + 1).trim() : bestTc.hgvsc.trim();
   }
-  const normalizedHgvsInfo = hgvsc ? normalizeHgvs(hgvsc) : { normalized: `g.${pos}${ref}>${alt}`, isNearIntronic: false };
+  const normalizedHgvsInfo = hgvsc
+    ? normalizeHgvs(hgvsc)
+    : { normalized: formatFallbackGenomicHgvs(pos, ref, alt), isNearIntronic: false };
   const consequence = bestTc?.consequence_terms?.[0] || hit.most_severe_consequence || 'unknown';
   const isNearIntronic =
     normalizedHgvsInfo.isNearIntronic ||
@@ -5258,7 +5297,7 @@ export async function prefetchGenomicWithEnsemblVepBatch(
   for (const raw of variants) {
     const parsed = normalizeGenomicCoords(raw.chrom, String(raw.pos), raw.ref, raw.alt);
     if (!parsed) continue;
-    const fullCacheKey = `v22|${genomeBuild}|4col_genomic|${parsed.chr}|${parsed.pos}|${parsed.ref}|${parsed.alt}`;
+    const fullCacheKey = buildGenomicCacheKey(genomeBuild, parsed.chr, parsed.pos, parsed.ref, parsed.alt);
     if (!bypassCache && scopedCache.get(fullCacheKey)) {
       skippedCached += 1;
       continue;
@@ -5539,7 +5578,7 @@ export function lookupVariantCacheOnly(params: {
   } else if (params.mode === '4col_genomic') {
     const parsedCoords = normalizeGenomicCoords(params.chrom, params.pos, params.ref, params.alt);
     if (!parsedCoords) return null;
-    cacheKey = `v22|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+    cacheKey = buildGenomicCacheKey(genomeBuild, parsedCoords.chr, parsedCoords.pos, parsedCoords.ref, parsedCoords.alt);
   } else {
     if (!isValidHgncSymbol(params.gene || '') || !isValidHgvsSyntax(params.hgvs || '')) {
       return null;
@@ -5744,7 +5783,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v22|${genomeBuild}|4col_genomic|${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}|${parsedCoords.alt}`;
+    cacheKey = buildGenomicCacheKey(genomeBuild, parsedCoords.chr, parsedCoords.pos, parsedCoords.ref, parsedCoords.alt);
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -5770,7 +5809,7 @@ export async function annotateVariant(params: {
       isNearIntronic = vepGenomic.isNearIntronic;
     } else {
       gene = `chr${parsedCoords.chr}`;
-      normalizedHgvs = `g.${parsedCoords.pos}${parsedCoords.ref}>${parsedCoords.alt}`;
+      normalizedHgvs = formatFallbackGenomicHgvs(parsedCoords.pos, parsedCoords.ref, parsedCoords.alt);
     }
 
     // Step 2: Search ClinVar directly by assembly-specific genomic coordinates (+ strict allele match)
@@ -6233,9 +6272,17 @@ export async function annotateVariant(params: {
       conflictSummaryText = `Benign: ${benignCount} | Likely benign: ${likelyBenignCount} | VUS: ${vusCount} | Likely pathogenic: ${likelyPathogenicCount} | Pathogenic: ${pathogenicCount}`;
     }
 
+    const resolvedChromosome = normalizeChromosomeTag(
+      vepCoords?.chr ||
+        clinvarMatch.summary.variation_set?.[0]?.variation_loc?.find((l) => l.chr)?.chr ||
+        params.chrom ||
+        geneCatalogCache.get(gene)?.data?.chromosome
+    );
+
     const result: VariantAnnotationResult = {
       cacheKey,
       gene,
+      chromosome: resolvedChromosome,
       inputHgvs: inputHgvsDisplay,
       normalizedHgvs,
       isNearIntronic,
@@ -6416,9 +6463,16 @@ export async function annotateVariant(params: {
     }
   }
 
+  const resolvedFranklinChromosome = normalizeChromosomeTag(
+    vepCoords?.chr ||
+      params.chrom ||
+      geneCatalogCache.get(gene)?.data?.chromosome
+  );
+
   const result: VariantAnnotationResult = {
     cacheKey,
     gene,
+    chromosome: resolvedFranklinChromosome,
     inputHgvs: inputHgvsDisplay,
     normalizedHgvs,
     isNearIntronic,

@@ -365,7 +365,7 @@ export class ScopedVariantCache {
     for (const [rawKey, rawRec] of incomingEntries) {
       if (
         !rawKey ||
-        rawKey.length > 250 ||
+        rawKey.length > 500 ||
         FORBIDDEN_OBJECT_KEYS.has(rawKey) ||
         /[\x00-\x1f\x7f]/.test(rawKey)
       ) {
@@ -384,7 +384,7 @@ export class ScopedVariantCache {
         typeof resObj.gene !== 'string' ||
         resObj.gene.length > 64 ||
         typeof resObj.normalizedHgvs !== 'string' ||
-        resObj.normalizedHgvs.length > 180 ||
+        resObj.normalizedHgvs.length > 500 ||
         typeof resObj.verdictLabelEs !== 'string' ||
         resObj.verdictLabelEs.length > 240 ||
         typeof resObj.foundInClinVar !== 'boolean' ||

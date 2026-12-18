@@ -115,6 +115,7 @@ export interface FranklinAcmgResult {
 export interface VariantAnnotationResult {
   cacheKey: string;
   gene: string;
+  chromosome?: string;
   inputHgvs: string;
   normalizedHgvs: string;
   isNearIntronic: boolean;
