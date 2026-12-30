@@ -83,6 +83,8 @@ export interface UiDictionary {
     colFranklinCriteria: string;
     colDate: string;
     colStrength: string;
+    colCoordsHg19: string;
+    colCoordsHg38: string;
     colSource: string;
     collapseDetails: string;
     expandDetails: string;
@@ -234,7 +236,11 @@ export interface UiDictionary {
     colFranklinCriteria: string;
     colVerdictDate: string;
     colReviewStrength: string;
+    colCoordsHg19: string;
+    colCoordsHg38: string;
     colOfficialSource: string;
+    invalidSheetName: string;
+    invalidFilenamePrefix: string;
     colDetailSummary: string;
     colDirectLink: string;
     colQueryOrigin: string;
@@ -356,6 +362,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Franklin criteria',
       colDate: 'Date',
       colStrength: 'Strength / Criteria',
+      colCoordsHg19: 'Coords (hg19)',
+      colCoordsHg38: 'Coords (hg38)',
       colSource: 'Source',
       collapseDetails: 'Collapse details',
       expandDetails: 'Expand details',
@@ -533,7 +541,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Franklin_Criteria',
       colVerdictDate: 'Verdict_Date',
       colReviewStrength: 'Review_Strength_Criteria',
+      colCoordsHg19: 'Genomic_Coords_hg19',
+      colCoordsHg38: 'Genomic_Coords_hg38',
       colOfficialSource: 'Official_Source',
+      invalidSheetName: 'Invalid_Rows',
+      invalidFilenamePrefix: 'ClinVar_Invalid_Rows',
       colDetailSummary: 'Summary_Conflict_ACMG_Details',
       colDirectLink: 'Direct_Link',
       colQueryOrigin: 'Query_Origin',
@@ -657,6 +669,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Franklin-Kriterien',
       colDate: 'Datum',
       colStrength: 'Evidenz / Kriterien',
+      colCoordsHg19: 'Koord. (hg19)',
+      colCoordsHg38: 'Koord. (hg38)',
       colSource: 'Quelle',
       collapseDetails: 'Details ausblenden',
       expandDetails: 'Details einblenden',
@@ -834,7 +848,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Franklin_Kriterien',
       colVerdictDate: 'Bewertungsdatum',
       colReviewStrength: 'Pruefstatus_Kriterien',
+      colCoordsHg19: 'Genom_Koord_hg19',
+      colCoordsHg38: 'Genom_Koord_hg38',
       colOfficialSource: 'Offizielle_Quelle',
+      invalidSheetName: 'Ungueltige_Zeilen',
+      invalidFilenamePrefix: 'ClinVar_Ungueltige_Zeilen',
       colDetailSummary: 'Zusammenfassung_Konflikt_ACMG',
       colDirectLink: 'Direktlink',
       colQueryOrigin: 'Abfrage_Herkunft',
@@ -958,6 +976,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Critères Franklin',
       colDate: 'Date',
       colStrength: 'Force / Critères',
+      colCoordsHg19: 'Coord. (hg19)',
+      colCoordsHg38: 'Coord. (hg38)',
       colSource: 'Source',
       collapseDetails: 'Masquer les détails',
       expandDetails: 'Afficher les détails',
@@ -1135,7 +1155,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criteres_Franklin',
       colVerdictDate: 'Date_Verdict',
       colReviewStrength: 'Force_Revue_Criteres',
+      colCoordsHg19: 'Coord_Genomiques_hg19',
+      colCoordsHg38: 'Coord_Genomiques_hg38',
       colOfficialSource: 'Source_Officielle',
+      invalidSheetName: 'Lignes_Invalides',
+      invalidFilenamePrefix: 'ClinVar_Lignes_Invalides',
       colDetailSummary: 'Resume_Conflit_ACMG',
       colDirectLink: 'Lien_Direct',
       colQueryOrigin: 'Origine_Requete',
@@ -1259,6 +1283,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criteri Franklin',
       colDate: 'Data',
       colStrength: 'Forza / Criteri',
+      colCoordsHg19: 'Coord. (hg19)',
+      colCoordsHg38: 'Coord. (hg38)',
       colSource: 'Fonte',
       collapseDetails: 'Comprimi dettagli',
       expandDetails: 'Espandi dettagli',
@@ -1436,7 +1462,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criteri_Franklin',
       colVerdictDate: 'Data_Verdetto',
       colReviewStrength: 'Forza_Revisione_Criteri',
+      colCoordsHg19: 'Coord_Genomiche_hg19',
+      colCoordsHg38: 'Coord_Genomiche_hg38',
       colOfficialSource: 'Fonte_Ufficiale',
+      invalidSheetName: 'Righe_Non_Valide',
+      invalidFilenamePrefix: 'ClinVar_Righe_Non_Valide',
       colDetailSummary: 'Riepilogo_Conflitto_ACMG',
       colDirectLink: 'Link_Diretto',
       colQueryOrigin: 'Origine_Query',
@@ -1560,6 +1590,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criterios Franklin',
       colDate: 'Fecha',
       colStrength: 'Fuerza / Criterios',
+      colCoordsHg19: 'Coord. (hg19)',
+      colCoordsHg38: 'Coord. (hg38)',
       colSource: 'Fuente',
       collapseDetails: 'Contraer detalle',
       expandDetails: 'Expandir detalle',
@@ -1737,7 +1769,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criterios_Franklin',
       colVerdictDate: 'Fecha_Veredicto',
       colReviewStrength: 'Fuerza_Revisión_Criterios',
+      colCoordsHg19: 'Coordenadas_Genómicas_hg19',
+      colCoordsHg38: 'Coordenadas_Genómicas_hg38',
       colOfficialSource: 'Fuente_Oficial',
+      invalidSheetName: 'Filas_No_Válidas',
+      invalidFilenamePrefix: 'ClinVar_Filas_No_Validas',
       colDetailSummary: 'Resumen_Conflicto_Detalle_ACMG',
       colDirectLink: 'Enlace_Directo',
       colQueryOrigin: 'Origen_Consulta',
@@ -1861,6 +1897,8 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Critérios Franklin',
       colDate: 'Data',
       colStrength: 'Força / Critérios',
+      colCoordsHg19: 'Coord. (hg19)',
+      colCoordsHg38: 'Coord. (hg38)',
       colSource: 'Fonte',
       collapseDetails: 'Recolher detalhes',
       expandDetails: 'Expandir detalhes',
@@ -2038,7 +2076,11 @@ export const UI_TRANSLATIONS: Record<Language, UiDictionary> = {
       colFranklinCriteria: 'Criterios_Franklin',
       colVerdictDate: 'Data_Veredito',
       colReviewStrength: 'Forca_Revisao_Criterios',
+      colCoordsHg19: 'Coordenadas_Genomicas_hg19',
+      colCoordsHg38: 'Coordenadas_Genomicas_hg38',
       colOfficialSource: 'Fonte_Oficial',
+      invalidSheetName: 'Linhas_Invalidas',
+      invalidFilenamePrefix: 'ClinVar_Linhas_Invalidas',
       colDetailSummary: 'Resumo_Conflito_ACMG',
       colDirectLink: 'Link_Direto',
       colQueryOrigin: 'Origem_Consulta',

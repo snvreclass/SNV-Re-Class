@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, ExternalLink } from 'lucide-react';
 import {
-  BATCH_LIMIT_BY_MODE,
   type GenomeBuild,
   type GenomicInputFormat,
   type InputMode,
@@ -222,11 +221,10 @@ function AppContent() {
     };
   }, [isRunning, retryingRowId, t.results.queryStages]);
 
-  const { validRows, allRows, warnings: parseWarnings } = useMemo(
+  const { validRows, allRows, invalidRows, warnings: parseWarnings } = useMemo(
     () => buildVariantInputRows(dataset, mode, genomicFormat, lang),
     [dataset, mode, genomicFormat, lang]
   );
-  const batchLimit: number = BATCH_LIMIT_BY_MODE[mode];
 
   const handleLanguageChange = (nextLang: Language) => {
     if (nextLang === lang) return;
@@ -369,17 +367,6 @@ function AppContent() {
         warnings: [],
       };
     });
-  };
-
-  const handleTrimToBatchLimit = () => {
-    if (validRows.length <= batchLimit) return;
-    const allowedValidIds = new Set(validRows.slice(0, batchLimit).map((r) => r.id));
-    const cutoffRowIndex = validRows[batchLimit - 1]?.rowIndex ?? batchLimit;
-    setDataset((prev) => ({
-      ...prev,
-      rows: prev.rows.filter((r, idx) => idx + 1 <= cutoffRowIndex || allowedValidIds.has(r.id)),
-      warnings: [],
-    }));
   };
 
   const handleImportDataset = (
@@ -1341,13 +1328,12 @@ function AppContent() {
               genomicFormat={genomicFormat}
               onGenomicFormatChange={handleGenomicFormatChange}
               genomeBuild={genomeBuild}
-              batchLimit={batchLimit}
-              onTrimToBatchLimit={handleTrimToBatchLimit}
               dataset={dataset}
               onDatasetChange={setDataset}
               onImportDataset={handleImportDataset}
               onClearTable={handleClearTable}
               validRows={validRows}
+              invalidRows={invalidRows}
               parseWarnings={parseWarnings}
               delayMs={delayMs}
               onDelayMsChange={setDelayMs}

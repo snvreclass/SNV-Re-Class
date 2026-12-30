@@ -1141,14 +1141,14 @@ export function buildVariantInputRows(
 ): {
   validRows: VariantInputRow[];
   allRows: VariantInputRow[];
+  invalidRows: VariantInputRow[];
   warnings: string[];
   allColumnNames: string[];
 } {
-  const csvCopy = UI_TRANSLATIONS[lang].csv;
   const warnings: string[] = [...dataset.warnings];
   const validRows: VariantInputRow[] = [];
   const allRows: VariantInputRow[] = [];
-  let invalidRowCount = 0;
+  const invalidRows: VariantInputRow[] = [];
 
   const defaultCore = getDefaultCoreColumns(mode, genomicFormat, lang);
   const coreCount = getCoreColumnCount(mode, genomicFormat);
@@ -1188,8 +1188,9 @@ export function buildVariantInputRows(
         return;
       }
       if (!isValidClinvarId(clinvarId)) {
-        invalidRowCount += 1;
-        allRows.push(buildClinvarRow(true));
+        const invalidRow = buildClinvarRow(true);
+        invalidRows.push(invalidRow);
+        allRows.push(invalidRow);
         return;
       }
       const validRow = buildClinvarRow(false);
@@ -1226,8 +1227,9 @@ export function buildVariantInputRows(
         return;
       }
       if (!parsed || parsed.ref === parsed.alt) {
-        invalidRowCount += 1;
-        allRows.push(buildCompactGenomicRow(true));
+        const invalidRow = buildCompactGenomicRow(true);
+        invalidRows.push(invalidRow);
+        allRows.push(invalidRow);
         return;
       }
       const validRow = buildCompactGenomicRow(false);
@@ -1281,8 +1283,9 @@ export function buildVariantInputRows(
         !isValidGenomicAllele(alt) ||
         ref === alt
       ) {
-        invalidRowCount += 1;
-        allRows.push(buildGenomicRow(true));
+        const invalidRow = buildGenomicRow(true);
+        invalidRows.push(invalidRow);
+        allRows.push(invalidRow);
         return;
       }
       const validRow = buildGenomicRow(false);
@@ -1324,15 +1327,16 @@ export function buildVariantInputRows(
       isSkippedPlaceholder,
     });
 
-    if (!gene && !hgvs) {
+    if (!gene && !hgvs && !transcript && !proteinChange) {
       // Completely blank row in spreadsheet — keep placeholder slot for 1-to-1 Excel alignment
       allRows.push(buildRowObj(true));
       return;
     }
 
     if (!gene || !hgvs || !isValidHgncSymbol(gene) || !isValidHgvsSyntax(hgvs)) {
-      invalidRowCount += 1;
-      allRows.push(buildRowObj(true));
+      const invalidRow = buildRowObj(true);
+      invalidRows.push(invalidRow);
+      allRows.push(invalidRow);
       return;
     }
 
@@ -1341,9 +1345,5 @@ export function buildVariantInputRows(
     allRows.push(validRow);
   });
 
-  if (invalidRowCount > 0) {
-    warnings.push(csvCopy.invalidRowsSummary(invalidRowCount));
-  }
-
-  return { validRows, allRows, warnings, allColumnNames };
+  return { validRows, allRows, invalidRows, warnings, allColumnNames };
 }

@@ -761,6 +761,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           row.result?.normalizedHgvs || '',
           row.result?.clinvarVariationId || '',
           row.result?.clinvarAccession || '',
+          row.result?.coordsHg19 || '',
+          row.result?.coordsHg38 || '',
           extraValues,
           row.result?.resolvedTranscript || '',
           row.result?.verdictLabelEs || '',
@@ -878,7 +880,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   };
 
   const hasFranklinRows = stats.franklin > 0;
-  const totalColSpan = 7 + (hasFranklinRows ? 1 : 0) + extraColumnNames.length + (onDeleteRow ? 1 : 0);
+  const totalColSpan = 9 + (hasFranklinRows ? 1 : 0) + extraColumnNames.length + (onDeleteRow ? 1 : 0);
 
   if (rows.length === 0) {
     return (
@@ -1216,6 +1218,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 )}
                 <th className="py-2.5 px-3 whitespace-nowrap">{rT.colDate}</th>
                 <th className="py-2.5 px-3">{rT.colStrength}</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">{rT.colCoordsHg19}</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">{rT.colCoordsHg38}</th>
                 <th className="py-2.5 pl-3 pr-4">{rT.colSource}</th>
                 {onDeleteRow && <th className="py-2.5 px-2 w-10 text-center"></th>}
               </tr>
@@ -1499,6 +1503,22 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       <td className="py-3 px-3 align-top text-slate-700 max-w-[210px]">
                         {res?.reviewStrengthLabel ? (
                           <span className="leading-snug block">{localizeReviewStrength(res, lang)}</span>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 align-top font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                        {res?.coordsHg19 ? (
+                          res.coordsHg19
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 align-top font-mono text-[11px] text-slate-700 whitespace-nowrap">
+                        {res?.coordsHg38 ? (
+                          res.coordsHg38
                         ) : (
                           <span className="text-slate-300">—</span>
                         )}

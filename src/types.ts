@@ -7,14 +7,6 @@ export type InputMode =
 
 export type GenomicInputFormat = '1col_compact' | '4col_split';
 
-export const BATCH_LIMIT_BY_MODE: Record<InputMode, number> = {
-  '3col_transcript': 1000,
-  '3col_protein': 500,
-  '2col_mane': 500,
-  '1col_clinvar': 1000,
-  '4col_genomic': 1000,
-};
-
 export type GenomeBuild = 'GRCh37' | 'GRCh38';
 
 export type QueryStage =
@@ -116,6 +108,8 @@ export interface VariantAnnotationResult {
   cacheKey: string;
   gene: string;
   chromosome?: string;
+  coordsHg19?: string;
+  coordsHg38?: string;
   inputHgvs: string;
   normalizedHgvs: string;
   isNearIntronic: boolean;

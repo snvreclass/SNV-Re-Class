@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Upload,
@@ -22,6 +22,7 @@ import {
   FileSpreadsheet,
   Check,
   FlaskConical,
+  Download,
 } from 'lucide-react';
 import type { GenomeBuild, GenomicInputFormat, InputMode, VariantInputRow } from '../types';
 import {
@@ -36,6 +37,7 @@ import {
 import { InfoTooltip } from './InfoTooltip';
 import { ConfirmDialog } from './ConfirmDialog';
 import { computeViewportClampedPosition } from '../utils/viewportPosition';
+import { exportInvalidRowsToExcel } from '../utils/excelExport';
 import { useLanguage } from '../i18n';
 
 function formatDuration(ms: number): string {
@@ -54,8 +56,6 @@ interface VariantInputPanelProps {
   genomicFormat: GenomicInputFormat;
   onGenomicFormatChange: (fmt: GenomicInputFormat) => void;
   genomeBuild: GenomeBuild;
-  batchLimit: number;
-  onTrimToBatchLimit: () => void;
   dataset: TabularDataset;
   onDatasetChange: (next: TabularDataset) => void;
   onImportDataset?: (
@@ -65,6 +65,7 @@ interface VariantInputPanelProps {
   ) => void;
   onClearTable: () => void;
   validRows: VariantInputRow[];
+  invalidRows: VariantInputRow[];
   parseWarnings: string[];
   delayMs: number;
   onDelayMsChange: (ms: number) => void;
@@ -104,13 +105,12 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
   genomicFormat,
   onGenomicFormatChange,
   genomeBuild,
-  batchLimit,
-  onTrimToBatchLimit,
   dataset,
   onDatasetChange,
   onImportDataset,
   onClearTable,
   validRows,
+  invalidRows,
   parseWarnings,
   delayMs,
   onDelayMsChange,
@@ -133,7 +133,6 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
 }) => {
   const { lang, t, tInput } = useLanguage();
   const isBatchActive = isRunning || isPaused;
-  const isOverBatchLimit = validRows.length > batchLimit;
   const assemblyLabel = genomeBuild === 'GRCh37' ? 'GRCh37 (hg19)' : 'GRCh38 (hg38)';
   const [fileName, setFileName] = useState<string>('');
   const [isDragging, setIsDragging] = useState(false);
@@ -162,9 +161,71 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
   const modeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const modeListboxRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const [activeInvalidRowId, setActiveInvalidRowId] = useState<string | null>(null);
+  const [isInvalidBannerDismissed, setIsInvalidBannerDismissed] = useState<boolean>(false);
   const progressRef = useRef(progress);
   progressRef.current = progress;
   const hasInitialEtaRef = useRef(false);
+
+  const invalidRowIds = useMemo(() => new Set(invalidRows.map((r) => r.id)), [invalidRows]);
+  const activeInvalidIndex = useMemo(
+    () => (activeInvalidRowId ? invalidRows.findIndex((r) => r.id === activeInvalidRowId) : -1),
+    [activeInvalidRowId, invalidRows]
+  );
+
+  useEffect(() => {
+    if (invalidRows.length === 0) {
+      if (activeInvalidRowId !== null) setActiveInvalidRowId(null);
+      if (isInvalidBannerDismissed) setIsInvalidBannerDismissed(false);
+      return;
+    }
+    if (activeInvalidRowId && !invalidRowIds.has(activeInvalidRowId)) {
+      setActiveInvalidRowId(null);
+    }
+  }, [invalidRows.length, invalidRowIds, activeInvalidRowId, isInvalidBannerDismissed]);
+
+  const handleJumpInvalidRow = useCallback(
+    (direction: 1 | -1) => {
+      if (invalidRows.length === 0) return;
+      const nextIdx =
+        activeInvalidIndex === -1
+          ? direction === 1
+            ? 0
+            : invalidRows.length - 1
+          : (activeInvalidIndex + direction + invalidRows.length) % invalidRows.length;
+      const target = invalidRows[nextIdx];
+      setActiveInvalidRowId(target.id);
+
+      const container = tableScrollRef.current;
+      const rowEl = rowRefs.current[target.id];
+      if (container && rowEl) {
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = rowEl.getBoundingClientRect();
+        const targetTop =
+          container.scrollTop +
+          (rowRect.top - containerRect.top) -
+          container.clientHeight / 2 +
+          rowRect.height / 2;
+        container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      } else {
+        rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    },
+    [invalidRows, activeInvalidIndex]
+  );
+
+  const handleExportInvalidRows = useCallback(() => {
+    if (invalidRows.length === 0) return;
+    void exportInvalidRowsToExcel(
+      invalidRows,
+      dataset.coreColumnNames,
+      dataset.extraColumnNames,
+      mode,
+      { genomicFormat, lang }
+    );
+  }, [invalidRows, dataset.coreColumnNames, dataset.extraColumnNames, mode, genomicFormat, lang]);
 
   const updateModeMenuPosition = useCallback(() => {
     const triggerEl = modeTriggerRef.current;
@@ -956,7 +1017,6 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
                 {tInput.banner3ProteinIntronicBody}
               </p>
               <p className="text-amber-900">{tInput.banner3ProteinOrder}</p>
-              <div className="text-amber-900 font-medium">{tInput.banner3ProteinPerf}</div>
             </div>
           </div>
         )}
@@ -1087,7 +1147,7 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
       </div>
 
       {/* Interactive Spreadsheet Input Table */}
-      <div className="overflow-x-auto max-h-[340px] overflow-y-auto">
+      <div ref={tableScrollRef} className="overflow-x-auto max-h-[340px] overflow-y-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200">
             <tr className="text-slate-600">
@@ -1248,14 +1308,29 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
           <tbody className="divide-y divide-slate-200">
             {dataset.rows.map((row, idx) => {
               const isSelected = selectedRowIds.includes(row.id);
+              const isInvalid = invalidRowIds.has(row.id);
+              const isActiveInvalid = activeInvalidRowId === row.id && isInvalid;
+              const rowBgClass = isActiveInvalid
+                ? 'bg-yellow-200 hover:bg-yellow-200 ring-2 ring-inset ring-amber-400'
+                : isSelected
+                  ? 'bg-red-50/40 hover:bg-red-50/60'
+                  : isInvalid
+                    ? 'bg-yellow-50/70 hover:bg-yellow-100/70'
+                    : 'hover:bg-slate-50/60';
+              const rowNumBgClass = isActiveInvalid
+                ? 'bg-yellow-300/80 text-amber-950 font-semibold'
+                : isInvalid
+                  ? 'bg-yellow-100/70 text-amber-800'
+                  : 'bg-slate-50/40 text-slate-400';
               return (
               <tr
                 key={row.id}
-                className={`group transition-colors ${
-                  isSelected ? 'bg-red-50/40 hover:bg-red-50/60' : 'hover:bg-slate-50/60'
-                }`}
+                ref={(el) => {
+                  rowRefs.current[row.id] = el;
+                }}
+                className={`group transition-colors ${rowBgClass}`}
               >
-                <td className="px-2.5 py-1.5 text-center font-mono tabular-nums text-[11px] text-slate-400 border-r border-slate-200 bg-slate-50/40 select-none">
+                <td className={`px-2.5 py-1.5 text-center font-mono tabular-nums text-[11px] border-r border-slate-200 select-none ${rowNumBgClass}`}>
                   <div className="inline-flex items-center justify-center gap-1.5">
                     <input
                       type="checkbox"
@@ -1422,7 +1497,13 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
                 ))}
                 <td
                   className={`sticky right-0 px-2 py-1 text-center border-l border-slate-200 ${
-                    isSelected ? 'bg-red-50/60' : 'bg-white group-hover:bg-slate-50'
+                    isActiveInvalid
+                      ? 'bg-yellow-200'
+                      : isSelected
+                        ? 'bg-red-50/60'
+                        : isInvalid
+                          ? 'bg-yellow-50'
+                          : 'bg-white group-hover:bg-slate-50'
                   }`}
                 >
                   {!isBatchActive && (
@@ -1444,6 +1525,86 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
         </table>
       </div>
 
+      {/* Invalid rows interactive banner (export Excel + jump/highlight like Ctrl+F + Enter + green tick dismiss) */}
+      {invalidRows.length > 0 && !isInvalidBannerDismissed && (
+        <div
+          className="px-4 py-2 border-t border-amber-200 bg-amber-50/80 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'BUTTON') {
+              e.preventDefault();
+              handleJumpInvalidRow(e.shiftKey ? -1 : 1);
+            }
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span className="font-medium">{t.csv.invalidRowsSummary(invalidRows.length)}</span>
+            {activeInvalidIndex >= 0 && invalidRows[activeInvalidIndex] && (
+              <span className="font-mono text-[11px] font-semibold px-1.5 py-0.5 rounded bg-yellow-200 text-amber-950 border border-amber-300 tabular-nums">
+                {tInput.invalidRowPosition(
+                  activeInvalidIndex + 1,
+                  invalidRows.length,
+                  invalidRows[activeInvalidIndex].rowIndex
+                )}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <div className="inline-flex items-center rounded-md border border-amber-300 bg-white overflow-hidden shadow-2xs">
+              <button
+                type="button"
+                onClick={() => handleJumpInvalidRow(-1)}
+                title={tInput.prevInvalidRow}
+                aria-label={tInput.prevInvalidRow}
+                className="px-2 py-1 text-amber-900 hover:bg-yellow-100 border-r border-amber-200 transition-colors"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleJumpInvalidRow(1)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && e.shiftKey) {
+                    e.preventDefault();
+                    handleJumpInvalidRow(-1);
+                  }
+                }}
+                title={tInput.nextInvalidRowHint}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-yellow-100 focus:outline-none focus:bg-yellow-100 transition-colors whitespace-nowrap"
+              >
+                <span>{tInput.nextInvalidRow}</span>
+                <kbd className="px-1 py-0.5 leading-none text-[10px] font-mono bg-amber-50 border border-amber-300 rounded text-amber-900">
+                  Enter
+                </kbd>
+                <ChevronDown className="w-3.5 h-3.5 text-amber-700" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportInvalidRows}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md shadow-2xs transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-700" />
+              <span>{tInput.exportInvalidExcel}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setIsInvalidBannerDismissed(true);
+                setActiveInvalidRowId(null);
+              }}
+              title={tInput.dismissInvalidWarning}
+              aria-label={tInput.dismissInvalidWarning}
+              className="inline-flex items-center justify-center p-1 text-[#007A33] bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md shadow-2xs transition-colors shrink-0"
+            >
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Warnings strip if any */}
       {parseWarnings.length > 0 && (
         <div className="px-4 py-2 border-t border-slate-200 bg-slate-50 text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
@@ -1453,34 +1614,25 @@ export const VariantInputPanel: React.FC<VariantInputPanelProps> = ({
         </div>
       )}
 
-      {/* Recommended batch size non-blocking warning */}
-      {isOverBatchLimit && (
-        <div className="px-4 py-2.5 border-t border-amber-300 bg-amber-50 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{tInput.batchLimitAlert(validRows.length, batchLimit)}</span>
-          </div>
-          {!isBatchActive && (
-            <button
-              type="button"
-              onClick={onTrimToBatchLimit}
-              className="px-2.5 py-1 text-xs font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap shrink-0"
-            >
-              {tInput.trimToFirst(batchLimit)}
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Bottom Execution & Rate-Limit Control Bar */}
       <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
           <div className="flex items-center gap-2">
-            <span
-              className={`font-mono tabular-nums font-semibold ${
-                isOverBatchLimit ? 'text-amber-800' : 'text-slate-900'
-              }`}
-            >
+            {invalidRows.length > 0 && isInvalidBannerDismissed && (
+              <button
+                type="button"
+                onClick={() => setIsInvalidBannerDismissed(false)}
+                title={tInput.showInvalidWarning(invalidRows.length)}
+                aria-label={tInput.showInvalidWarning(invalidRows.length)}
+                aria-expanded={false}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors shrink-0"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="font-mono tabular-nums font-semibold">{invalidRows.length}</span>
+                <ChevronDown className="w-3 h-3 text-amber-700 shrink-0" />
+              </button>
+            )}
+            <span className="font-mono tabular-nums font-semibold text-slate-900">
               {validRows.length} {tInput.variantReady(validRows.length)}
             </span>
             {dataset.extraColumnNames.length > 0 && (

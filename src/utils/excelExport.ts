@@ -144,6 +144,8 @@ export async function exportResultsToExcel(
     t.excel.colTranscriptResolved,
     t.excel.colTranscriptOrigin,
     'ClinVarID',
+    t.excel.colCoordsHg19,
+    t.excel.colCoordsHg38,
     t.excel.colOfficialSource,
   ];
 
@@ -221,7 +223,7 @@ export async function exportResultsToExcel(
 
     if (isSkippedPlaceholder || input.isSkippedPlaceholder) {
       // Preserve row spacing 1-to-1 for blank or non-variant placeholder rows (e.g. 0 / 0 / 0) with empty annotation cells
-      rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', '', '', '');
+      rowValues.push('', ...(hasFranklin ? [''] : []), '', '', '', '', '', '', '', '');
       if (hasConflictOrFranklin) rowValues.push('');
       if (hasVus) rowValues.push('');
     } else if (result) {
@@ -249,6 +251,8 @@ export async function exportResultsToExcel(
           '',
           sanitizeExcelText(discardedText),
           '',
+          '',
+          '',
           ''
         );
         if (hasConflictOrFranklin) rowValues.push('');
@@ -268,6 +272,8 @@ export async function exportResultsToExcel(
           '',
           '',
           '',
+          sanitizeExcelText(result.coordsHg19 || ''),
+          sanitizeExcelText(result.coordsHg38 || ''),
           ''
         );
         if (hasConflictOrFranklin) rowValues.push('');
@@ -305,6 +311,8 @@ export async function exportResultsToExcel(
           sanitizeExcelText(result.resolvedTranscript || ''),
           sanitizeExcelText(transcriptOrigin),
           sanitizeExcelText(clinvarId),
+          sanitizeExcelText(result.coordsHg19 || ''),
+          sanitizeExcelText(result.coordsHg38 || ''),
           sanitizeExcelText(localizeSourceLabel(result.sourceLabel, lang))
         );
 
@@ -326,6 +334,8 @@ export async function exportResultsToExcel(
       rowValues.push(
         sanitizeExcelText(error ? `${t.excel.errorFallback}: ${error}` : t.excel.notAvailable),
         ...(hasFranklin ? [''] : []),
+        '',
+        '',
         '',
         '',
         '',
@@ -394,6 +404,126 @@ export async function exportResultsToExcel(
   a.href = url;
   const suffix = options?.filenameSuffix ? `_${options.filenameSuffix}` : '';
   a.download = `SNV_Re-Class${suffix}_${dateStamp}.xlsx`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function exportInvalidRowsToExcel(
+  invalidRows: VariantInputRow[],
+  coreColumnNames: string[],
+  extraColumnNames: string[],
+  mode: InputMode,
+  options?: { genomicFormat?: GenomicInputFormat; lang?: Language }
+) {
+  if (invalidRows.length === 0) return;
+
+  const lang: Language = options?.lang ?? 'en';
+  const t = UI_TRANSLATIONS[lang];
+  const genomicFormat: GenomicInputFormat = options?.genomicFormat ?? '4col_split';
+  const fallbackCore = getDefaultCoreColumns(mode, genomicFormat, lang);
+  const expectedCore = fallbackCore.length;
+  const baseCols =
+    coreColumnNames.length >= expectedCore ? coreColumnNames.slice(0, expectedCore) : fallbackCore;
+
+  const headers: string[] = [t.excel.colRow, ...baseCols, ...extraColumnNames];
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'SNV Re-Class';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet(t.excel.invalidSheetName, {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  const headerRow = sheet.addRow(headers);
+  headerRow.height = 24;
+  headerRow.eachCell((cell) => {
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF78350F' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFFEF3C7' },
+    };
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFFCD34D' } },
+      bottom: { style: 'medium', color: { argb: 'FFF59E0B' } },
+      left: { style: 'thin', color: { argb: 'FFFCD34D' } },
+      right: { style: 'thin', color: { argb: 'FFFCD34D' } },
+    };
+  });
+
+  const maxLengths = headers.map((h) => h.length);
+
+  for (const input of invalidRows) {
+    const coreValues: string[] =
+      mode === '1col_clinvar'
+        ? [sanitizeExcelText(input.originalColumns[baseCols[0]] ?? input.clinvarId ?? '')]
+        : mode === '4col_genomic' && genomicFormat === '1col_compact'
+          ? [sanitizeExcelText(input.originalColumns[baseCols[0]] ?? input.genomicCompact ?? input.hgvs ?? '')]
+          : mode === '4col_genomic'
+            ? [
+                sanitizeExcelText(input.originalColumns[baseCols[0]] ?? input.chrom ?? ''),
+                sanitizeExcelText(input.originalColumns[baseCols[1]] ?? input.pos ?? ''),
+                sanitizeExcelText(input.originalColumns[baseCols[2]] ?? input.ref ?? ''),
+                sanitizeExcelText(input.originalColumns[baseCols[3]] ?? input.alt ?? ''),
+              ]
+            : mode === '3col_transcript'
+              ? [
+                  sanitizeExcelText(input.originalColumns[baseCols[0]] ?? input.gene),
+                  sanitizeExcelText(input.originalColumns[baseCols[1]] ?? input.transcript ?? ''),
+                  sanitizeExcelText(input.originalColumns[baseCols[2]] ?? input.hgvs),
+                ]
+              : [
+                  sanitizeExcelText(input.originalColumns[baseCols[0]] ?? input.gene),
+                  sanitizeExcelText(input.originalColumns[baseCols[1]] ?? input.hgvs),
+                  ...(mode === '3col_protein'
+                    ? [sanitizeExcelText(input.originalColumns[baseCols[2]] ?? input.proteinChange ?? '')]
+                    : []),
+                ];
+
+    const extraValues = extraColumnNames.map((extraCol) =>
+      sanitizeExcelText(input.extraColumns?.[extraCol] ?? input.originalColumns[extraCol] ?? '')
+    );
+
+    const rowValues: (string | number)[] = [input.rowIndex, ...coreValues, ...extraValues];
+    rowValues.forEach((val, idx) => {
+      const len = String(val).length;
+      if (len > maxLengths[idx]) maxLengths[idx] = len;
+    });
+
+    const dataRow = sheet.addRow(rowValues);
+    dataRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+      cell.alignment = { vertical: 'top', horizontal: colNumber === 1 ? 'right' : 'left' };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+    });
+  }
+
+  headers.forEach((_h, idx) => {
+    const col = sheet.getColumn(idx + 1);
+    col.width = Math.min(Math.max(maxLengths[idx] + 4, idx === 0 ? 10 : 15), 55);
+  });
+
+  sheet.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: 1, column: headers.length },
+  };
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  a.href = url;
+  a.download = `${t.excel.invalidFilenamePrefix}_${dateStamp}.xlsx`;
   a.click();
   URL.revokeObjectURL(url);
 }
