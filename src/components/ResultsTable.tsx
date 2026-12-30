@@ -194,7 +194,7 @@ function getRawPrevVerdictValue(row: AnnotatedRow, extraColumnNames: string[]): 
 function classifyPreviousVerdict(
   rawValue: string,
   classMap: PrevVerdictClassMap
-): Exclude<PrevVerdictMappedTier, ''> {
+): Exclude<PrevVerdictMappedTier, ''> | 'unmapped' {
   const norm = rawValue.trim().toLowerCase();
   if (!norm) return 'unclassified';
 
@@ -216,7 +216,7 @@ function classifyPreviousVerdict(
       return key;
     }
   }
-  return 'unclassified';
+  return 'unmapped';
 }
 
 type CurrentClassificationTier =
@@ -318,7 +318,9 @@ function isReclassifiedRow(
   const currTier = getExactCurrentTier(row.result);
   if (!currTier) return false;
   const prevTier = classifyPreviousVerdict(getRawPrevVerdictValue(row, extraColumnNames), classMap);
-  // Any mapped variant without a previous classification now having a classification counts as reclassified
+  // Non-empty unrecognized strings in Previous_Verdict must NEVER be falsely flagged as reclassified
+  if (prevTier === 'unmapped') return false;
+  // Any mapped variant with a truly blank previous classification now having a classification counts as reclassified
   if (prevTier === 'unclassified') return true;
   return prevTier !== currTier;
 }
@@ -332,7 +334,7 @@ function isUnreclassifiedRow(
   const currTier = getExactCurrentTier(row.result);
   if (!currTier) return false;
   const prevTier = classifyPreviousVerdict(getRawPrevVerdictValue(row, extraColumnNames), classMap);
-  if (prevTier === 'unclassified') return false;
+  if (prevTier === 'unclassified' || prevTier === 'unmapped') return false;
   return prevTier === currTier;
 }
 
@@ -657,7 +659,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         getRawPrevVerdictValue(r, extraColumnNames),
         prevVerdictMap
       );
-      prevTierCounts[mappedPrev] += 1;
+      if (mappedPrev !== 'unmapped') {
+        prevTierCounts[mappedPrev] += 1;
+      }
 
       if (isReclassifiedRow(r, extraColumnNames, prevVerdictMap)) {
         reclassified += 1;

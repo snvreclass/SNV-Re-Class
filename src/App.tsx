@@ -96,6 +96,7 @@ function AppContent() {
   const [lastBatchExtraColumns, setLastBatchExtraColumns] = useState<string[]>([]);
   const [lastBatchMode, setLastBatchMode] = useState<InputMode>('3col_transcript');
   const [lastBatchGenomicFormat, setLastBatchGenomicFormat] = useState<GenomicInputFormat>('4col_split');
+  const [lastBatchGenomeBuild, setLastBatchGenomeBuild] = useState<GenomeBuild>('GRCh37');
 
   const [runState, setRunState] = useState<'idle' | 'running' | 'paused'>('idle');
   const [retryingRowId, setRetryingRowId] = useState<string | null>(null);
@@ -531,7 +532,8 @@ function AppContent() {
 
   const fetchAnnotationWithRetry = async (
     input: VariantInputRow,
-    requestMode: InputMode
+    requestMode: InputMode,
+    buildOverride?: GenomeBuild
   ): Promise<VariantAnnotationResult> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -552,7 +554,7 @@ function AppContent() {
       ref: requestMode === '4col_genomic' ? input.ref || '' : '',
       alt: requestMode === '4col_genomic' ? input.alt || '' : '',
       mode: requestMode,
-      genomeBuild,
+      genomeBuild: buildOverride ?? genomeBuild,
       bypassCache,
       delayMs: useNcbiApiKey ? 120 : delayMs,
       useNcbiApiKey,
@@ -709,7 +711,11 @@ function AppContent() {
       )
     );
     try {
-      const result = await fetchAnnotationWithRetry(target.input, lastBatchMode);
+      const result = await fetchAnnotationWithRetry(
+        target.input,
+        lastBatchMode,
+        lastBatchGenomeBuild
+      );
       setAnnotatedRows((prev) =>
         prev.map((item) =>
           item.input.id === rowId
@@ -774,6 +780,7 @@ function AppContent() {
     setLastBatchExtraColumns([...dataset.extraColumnNames]);
     setLastBatchMode(mode);
     setLastBatchGenomicFormat(genomicFormat);
+    setLastBatchGenomeBuild(genomeBuild);
     setLastBatchAllRows([...allRows]);
 
     const initialRows: AnnotatedRow[] = validRows.map((input) => ({

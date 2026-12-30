@@ -194,7 +194,7 @@ export class ScopedVariantCache {
         fs.mkdirSync(SCOPES_DIR, { recursive: true });
       }
       this.data.updatedAt = Date.now();
-      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+      const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
     } catch {
@@ -219,7 +219,6 @@ export class ScopedVariantCache {
       return null;
     }
     this.data.hits += 1;
-    this.persist();
     return {
       ...rec.result,
       fromCache: true,

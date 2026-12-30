@@ -713,24 +713,84 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function extractExplicitDelDupBases(hgvs: string): { isRange: boolean; op: 'del' | 'dup'; bases: string } | null {
+  const m = hgvs.match(/(?:^|:|[cnmgr]\.)([^:\s()]*?)(del|dup)([ACGTNacgtn]+)$/i);
+  if (!m) return null;
+  return {
+    isRange: m[1].includes('_'),
+    op: m[2].toLowerCase() as 'del' | 'dup',
+    bases: m[3].toUpperCase(),
+  };
+}
+
+function normalizeCandidateDelDupForMatch(candidate: string): string {
+  // Safely normalize candidate del/dup tokens WITHOUT ever collapsing multi-base single-position
+  // deletions/duplications (e.g. c.100del3 or c.100delATG) into a 1-bp deletion (c.100del).
+  return candidate.replace(
+    /((?:^|:|\s)[cnmgr]\.)([^:\s(),;]*?)(del|dup)([ACGTNacgtn]+|\d+)(?=$|\s|\(|,|;)/gi,
+    (full, prefix: string, coordPart: string, op: string, suffix: string) => {
+      const cleanOp = op.toLowerCase();
+      if (coordPart.includes('_')) {
+        return `${prefix}${coordPart}${cleanOp}`;
+      }
+      if (/^\d+$/.test(suffix)) {
+        const len = Number.parseInt(suffix, 10);
+        if (len === 1) return `${prefix}${coordPart}${cleanOp}`;
+        if (Number.isFinite(len) && len > 1 && len <= 100000 && /^\d+$/.test(coordPart)) {
+          const start = Number.parseInt(coordPart, 10);
+          return `${prefix}${start}_${start + len - 1}${cleanOp}`;
+        }
+        return full;
+      }
+      if (suffix.length === 1) {
+        return `${prefix}${coordPart}${cleanOp}`;
+      }
+      if (suffix.length > 1 && /^\d+$/.test(coordPart)) {
+        const start = Number.parseInt(coordPart, 10);
+        return `${prefix}${start}_${start + suffix.length - 1}${cleanOp}`;
+      }
+      return full;
+    }
+  );
+}
+
 function matchesExactHgvs(candidate: string, targetHgvs: string): boolean {
   if (!candidate || !targetHgvs) return false;
   const cleanCand = candidate.replace(/[−–—]/g, '-').trim();
-  const targetVariants = [targetHgvs];
-  const stripped = stripDelDupTrailingBases(targetHgvs);
-  if (stripped !== targetHgvs) {
-    targetVariants.push(stripped);
+  const cleanTarget = targetHgvs.replace(/[−–—]/g, '-').trim();
+
+  // Never let a single-variant target match inside a cis haplotype / compound expression like c.[500C>T;600G>A]
+  if (!cleanTarget.includes('[') && /\[[^\]\n]*;[^\]\n]*\]/.test(cleanCand)) {
+    return false;
   }
 
-  for (const variant of targetVariants) {
-    // Must match after ':' or start of string, and end at EOS, space, '(', or ','
-    // Critically prevents c.123+1G>A from matching c.123+10G>A or c.123-1G>A or c.123G>A
-    const pattern = new RegExp(`(?:^|:|\\s)${escapeRegex(variant)}(?:$|\\s|\\(|,|;)`, 'i');
-    if (pattern.test(cleanCand)) return true;
+  // Exact match first (does not accept ';' as a valid delimiter unless target itself is bracketed)
+  const boundaryEnd = cleanTarget.includes('[') ? '(?:$|\\s|\\(|,|;)' : '(?:$|\\s|\\(|,)';
+  const exactPattern = new RegExp(`(?:^|:|\\s)${escapeRegex(cleanTarget)}${boundaryEnd}`, 'i');
+  if (exactPattern.test(cleanCand)) return true;
 
-    // Also handle ClinVar omitting trailing bases/lengths when user included them, or vice versa
-    const candStripped = cleanCand.replace(/(del|dup)(?:[ACGTNacgtn]+|\d+)(?=$|\s|\(|,|;)/gi, '$1');
-    if (pattern.test(candStripped)) return true;
+  // If BOTH target and candidate explicitly specify del/dup nucleotide sequences, verify they match
+  // instead of stripping both sides (prevents c.100delA from matching c.100delG).
+  const targetDelDup = extractExplicitDelDupBases(cleanTarget);
+  const candHgvsTokens = cleanCand.match(/(?:^|:|\s)[cnmgr]\.[^\s(),;]+/gi) ?? [];
+  if (targetDelDup) {
+    for (const rawTok of candHgvsTokens) {
+      const tok = rawTok.replace(/^[:\s]+/, '');
+      const candDelDup = extractExplicitDelDupBases(tok);
+      if (candDelDup && candDelDup.op === targetDelDup.op && candDelDup.bases !== targetDelDup.bases) {
+        return false;
+      }
+    }
+  }
+
+  const stripped = stripDelDupTrailingBases(cleanTarget);
+  const targetVariants = stripped !== cleanTarget ? [cleanTarget, stripped] : [cleanTarget];
+  const candNormalized = normalizeCandidateDelDupForMatch(cleanCand);
+
+  for (const variant of targetVariants) {
+    const pattern = new RegExp(`(?:^|:|\\s)${escapeRegex(variant)}${boundaryEnd}`, 'i');
+    if (pattern.test(cleanCand)) return true;
+    if (pattern.test(candNormalized)) return true;
   }
   return false;
 }
@@ -1552,13 +1612,18 @@ function computeIntronicGenomicRegion(
 
 const genomicRegionSeqCache = new Map<string, string>();
 
-async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record<string, string>> {
+async function fetchGenomicRegionSequences(
+  regionKeys: string[],
+  genomeBuild: GenomeBuild = 'GRCh38'
+): Promise<Record<string, string>> {
   const unique = Array.from(new Set(regionKeys.filter(Boolean)));
   const result: Record<string, string> = {};
   const missing: string[] = [];
+  const ensemblHost = genomeBuild === 'GRCh37' ? ENSEMBL_GRCH37_BASE : ENSEMBL_BASE;
 
   for (const key of unique) {
-    const cached = genomicRegionSeqCache.get(key);
+    const cacheKey = `${genomeBuild}|${key}`;
+    const cached = genomicRegionSeqCache.get(cacheKey);
     if (cached) {
       result[key] = cached;
     } else {
@@ -1569,11 +1634,11 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
 
   if (missing.length === 1) {
     const key = missing[0];
-    const url = `${ENSEMBL_BASE}/sequence/region/human/${encodeURIComponent(key)}?content-type=application/json`;
+    const url = `${ensemblHost}/sequence/region/human/${encodeURIComponent(key)}?content-type=application/json`;
     const res = await safeJsonFetchWithStatus<{ seq?: string }>(url, 20000, 3);
     const seq = res.data?.seq?.trim().toUpperCase();
     if (seq) {
-      genomicRegionSeqCache.set(key, seq);
+      setBoundedMapEntry(genomicRegionSeqCache, `${genomeBuild}|${key}`, seq, 4000);
       result[key] = seq;
     }
     return result;
@@ -1583,7 +1648,7 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
   for (let offset = 0; offset < missing.length; offset += 50) {
     const batch = missing.slice(offset, offset + 50);
     const res = await safeEnsemblPostJson<Array<{ query?: string; seq?: string }>>(
-      `${ENSEMBL_BASE}/sequence/region/human`,
+      `${ensemblHost}/sequence/region/human`,
       { regions: batch },
       24000,
       3
@@ -1593,7 +1658,7 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
       for (let i = 0; i < batch.length; i++) {
         const seq = data[i]?.seq?.trim().toUpperCase();
         if (seq) {
-          genomicRegionSeqCache.set(batch[i], seq);
+          setBoundedMapEntry(genomicRegionSeqCache, `${genomeBuild}|${batch[i]}`, seq, 4000);
           result[batch[i]] = seq;
         }
       }
@@ -1601,6 +1666,51 @@ async function fetchGenomicRegionSequences(regionKeys: string[]): Promise<Record
   }
 
   return result;
+}
+
+function buildGenomicRefRegionKey(chr: string, pos: number, refLength: number): string | null {
+  if (!chr || !Number.isFinite(pos) || pos <= 0 || !Number.isFinite(refLength) || refLength <= 0 || refLength > 5000) {
+    return null;
+  }
+  const cleanChr = chr.replace(/^chr/i, '').toUpperCase();
+  const ensemblChr = cleanChr === 'M' ? 'MT' : cleanChr;
+  return `${ensemblChr}:${pos}..${pos + refLength - 1}:1`;
+}
+
+async function verifyGenomicRefAlleles(
+  variants: Array<{ chr: string; pos: number; ref: string }>,
+  genomeBuild: GenomeBuild
+): Promise<Map<string, { ok: boolean; observedRef: string }>> {
+  const outcomes = new Map<string, { ok: boolean; observedRef: string }>();
+  const keyToVariants = new Map<string, Array<{ chr: string; pos: number; ref: string }>>();
+
+  for (const v of variants) {
+    const refUpper = v.ref.toUpperCase();
+    // Skip ambiguous N bases for strict REF mismatch rejection
+    if (!/^[ACGT]+$/.test(refUpper)) continue;
+    const regionKey = buildGenomicRefRegionKey(v.chr, v.pos, refUpper.length);
+    if (!regionKey) continue;
+    const list = keyToVariants.get(regionKey) ?? [];
+    list.push({ chr: v.chr, pos: v.pos, ref: refUpper });
+    keyToVariants.set(regionKey, list);
+  }
+
+  if (keyToVariants.size === 0) return outcomes;
+  const seqMap = await fetchGenomicRegionSequences(Array.from(keyToVariants.keys()), genomeBuild);
+
+  for (const [regionKey, items] of keyToVariants.entries()) {
+    const observed = seqMap[regionKey];
+    if (!observed || !/^[ACGT]+$/.test(observed)) continue;
+    for (const item of items) {
+      const idKey = `${item.chr}|${item.pos}|${item.ref}`;
+      outcomes.set(idKey, {
+        ok: observed === item.ref,
+        observedRef: observed,
+      });
+    }
+  }
+
+  return outcomes;
 }
 
 interface CodingRefAnchor {
@@ -2658,18 +2768,8 @@ async function resolveWithEnsemblVep(
   const urls = [
     `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(primaryQuery)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1${refseqParam}${predictorParams}`,
   ];
-  // On GRCh37, newer RefSeq transcript versions (e.g. NM_002180.3 -> .2 in GRCh37) may fail with the exact version suffix;
-  // try the versionless RefSeq base accession on GRCh37 before any gene-level fallback.
-  if (
-    genomeBuild === 'GRCh37' &&
-    transcript &&
-    /^N[MR]_\d+\.\d+$/i.test(transcript) &&
-    targetBase
-  ) {
-    urls.push(
-      `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(`${targetBase}:${normalizedHgvs}`)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1&refseq=1${predictorParams}`
-    );
-  }
+  // Never fall back to a versionless NM_xxx:c.yyy query on GRCh37: older RefSeq versions can have shifted ATG/exons.
+  // When an exact RefSeq version is absent on GRCh37, annotateVariant maps it strictly on GRCh38 and lifts over with reference verification.
   if (transcript && !options?.strictTranscript) {
     urls.push(
       `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(`${gene}:${normalizedHgvs}`)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1${refseqParam}${predictorParams}`
@@ -2900,6 +3000,7 @@ function extractText(node: unknown): string {
 interface ClinVarSummaryRecord {
   uid: string;
   accession?: string;
+  obj_type?: string;
   title?: string;
   protein_change?: string;
   germline_classification?: {
@@ -2929,6 +3030,178 @@ interface ClinVarSummaryRecord {
   genes?: Array<{ symbol?: string }>;
 }
 
+// Reject ClinVar haplotype / compound-heterozygote / diplotype records (e.g. c.[varA;varB])
+// so a multi-variant cis-haplotype classification is NEVER assigned to an individual variant.
+function isCompoundOrHaplotypeClinVarRecord(rec: ClinVarSummaryRecord): boolean {
+  const vsCount = rec.variation_set?.length ?? 0;
+  if (vsCount > 1) return true;
+
+  const objType = (rec.obj_type || '').toLowerCase();
+  if (
+    objType.includes('haplotype') ||
+    objType.includes('compound') ||
+    objType.includes('diplotype') ||
+    objType.includes('genotype') ||
+    objType.includes('phase unknown')
+  ) {
+    return true;
+  }
+
+  const title = (rec.title || '').trim();
+  const varName = (rec.variation_set?.[0]?.variation_name || '').trim();
+  for (const label of [title, varName]) {
+    if (!label) continue;
+    if (/\[[^\]\n]*;[^\]\n]*\]/.test(label)) return true;
+    if (/\b(?:haplotype|compound heterozygote|diplotype)\b/i.test(label)) return true;
+    // Two distinct HGVS expressions joined by " and " or "; "
+    if (/:[cnmg]\.[^\s]+.*\s+and\s+.*:[cnmg]\./i.test(label)) return true;
+    if (/:[cnmg]\.[^\s]+.*;\s*(?:NM_|NR_|NC_|[cnmg]\.)/i.test(label)) return true;
+  }
+  return false;
+}
+
+function extractAllRefSeqBasesFromTexts(texts: string[]): Set<string> {
+  const bases = new Set<string>();
+  for (const txt of texts) {
+    if (!txt) continue;
+    for (const m of txt.matchAll(/\b(N[MR]_\d+)(?:\.\d+)?\b/gi)) {
+      bases.add(m[1].toUpperCase());
+    }
+  }
+  return bases;
+}
+
+function isCyclicRotation(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  return (a + a).includes(b);
+}
+
+// Verify two indels represent the EXACT same inserted or deleted sequence motif (allowing cyclic
+// rotation for 5'-vs-3' tandem-repeat normalization, e.g. AAG/AGA/GAA, while strictly rejecting
+// unrelated indels of the same length such as insG vs insA or delATG vs delCCC).
+function areEquivalentRepeatIndels(
+  vepDel: string,
+  vepIns: string,
+  spdiDelRaw: string,
+  spdiInsRaw: string
+): boolean {
+  const vDel = vepDel.toUpperCase();
+  const vIns = vepIns.toUpperCase();
+  // Trim common prefix/suffix from SPDI alleles (ClinVar SPDI over-reports the full repeat tract)
+  let sDel = spdiDelRaw.toUpperCase();
+  let sIns = spdiInsRaw.toUpperCase();
+  while (sDel.length > 0 && sIns.length > 0 && sDel[sDel.length - 1] === sIns[sIns.length - 1]) {
+    sDel = sDel.slice(0, -1);
+    sIns = sIns.slice(0, -1);
+  }
+  while (sDel.length > 0 && sIns.length > 0 && sDel[0] === sIns[0]) {
+    sDel = sDel.slice(1);
+    sIns = sIns.slice(1);
+  }
+
+  // Exact minimal allele match
+  if (vDel === sDel && vIns === sIns) return true;
+
+  // Pure deletion repeat-shift equivalence
+  if (vIns === '' && sIns === '' && vDel.length > 0 && vDel.length === sDel.length) {
+    return isCyclicRotation(vDel, sDel);
+  }
+  // Pure insertion repeat-shift equivalence
+  if (vDel === '' && sDel === '' && vIns.length > 0 && vIns.length === sIns.length) {
+    return isCyclicRotation(vIns, sIns);
+  }
+  return false;
+}
+
+function matchesClinVarGenomicVepAllele(
+  rec: ClinVarSummaryRecord,
+  vepCoords: VepGenomicResolution
+): boolean {
+  const vepRef = vepCoords.ref.toUpperCase();
+  const vepAlt = vepCoords.alt.toUpperCase();
+  if (!/^[ACGTN]+$/.test(vepRef) || !/^[ACGTN]+$/.test(vepAlt) || vepRef === vepAlt) {
+    return false;
+  }
+  const minimal = trimVcfToMinimalInterval(vepCoords.pos, vepRef, vepAlt);
+  const expectedSpdiPos0 = String(minimal.start - 1);
+  const isSingleSnv = minimal.delSeq.length === 1 && minimal.insSeq.length === 1;
+  const vepChr = String(vepCoords.chr).replace(/^chr/i, '').toUpperCase();
+
+  for (const vs of rec.variation_set ?? []) {
+    const loc = vs.variation_loc?.find(
+      (l) =>
+        l.assembly_name === vepCoords.genomeBuild &&
+        String(l.chr || '').replace(/^chr/i, '').toUpperCase() === vepChr
+    );
+    if (!loc) continue;
+
+    const locStart = Number.parseInt(loc.start || '', 10);
+    const locStop = Number.parseInt(loc.stop || loc.start || '', 10);
+    if (!Number.isFinite(locStart)) continue;
+
+    const spdi = (vs as { canonical_spdi?: string }).canonical_spdi;
+    if (spdi) {
+      const spdiParts = spdi.split(':');
+      if (spdiParts.length === 4) {
+        const spdiPos0 = spdiParts[1];
+        const spdiDel = spdiParts[2].toUpperCase();
+        const spdiIns = spdiParts[3].toUpperCase();
+
+        if (vepCoords.genomeBuild === 'GRCh38') {
+          // Exact 0-based SPDI position + exact deleted/inserted alleles
+          if (spdiPos0 === expectedSpdiPos0 && spdiDel === minimal.delSeq && spdiIns === minimal.insSeq) {
+            return true;
+          }
+          // Tandem-repeat / left-vs-right shifted indel within the ClinVar repeat span WITH identical motif
+          if (
+            !isSingleSnv &&
+            Number.isFinite(locStop) &&
+            minimal.start >= locStart - 1 &&
+            minimal.start <= locStop + 1 &&
+            areEquivalentRepeatIndels(minimal.delSeq, minimal.insSeq, spdiDel, spdiIns)
+          ) {
+            return true;
+          }
+        } else {
+          // GRCh37: variation_loc already matched chr + GRCh37 coordinates
+          const posMatches = isSingleSnv
+            ? locStart === minimal.start && (!Number.isFinite(locStop) || locStop === minimal.start)
+            : locStart === minimal.start || locStart === vepCoords.pos;
+          if (posMatches && spdiDel === minimal.delSeq && spdiIns === minimal.insSeq) {
+            return true;
+          }
+          if (
+            !isSingleSnv &&
+            Number.isFinite(locStop) &&
+            minimal.start >= locStart - 1 &&
+            minimal.start <= locStop + 1 &&
+            areEquivalentRepeatIndels(minimal.delSeq, minimal.insSeq, spdiDel, spdiIns)
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+
+    // Fallback to explicit variation_loc ref/alt when populated
+    if (loc.ref && loc.alt) {
+      const locRef = loc.ref.toUpperCase();
+      const locAlt = loc.alt.toUpperCase();
+      const posMatches = isSingleSnv
+        ? locStart === minimal.start
+        : locStart === minimal.start || locStart === vepCoords.pos;
+      if (
+        posMatches &&
+        ((locRef === vepRef && locAlt === vepAlt) ||
+          (locRef === minimal.delSeq && locAlt === minimal.insSeq))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function searchClinVarId(
   gene: string,
   transcript: string,
@@ -2937,10 +3210,14 @@ async function searchClinVarId(
   vepCoords: VepGenomicResolution | null,
   useNcbiApiKey = false,
   requestApiKey?: string,
-  coordsOnly = false
+  coordsOnly = false,
+  approvedGene?: string
 ): Promise<{ variationId: string; summary: ClinVarSummaryRecord } | null> {
   const hgvsStripped = stripDelDupTrailingBases(normalizedHgvs);
-  const transcriptBase = transcript ? transcript.split('.')[0] : '';
+  const transcriptBase = transcript ? parseTranscriptVersion(transcript).base : '';
+  const queryGene = (approvedGene || gene).trim().toUpperCase();
+  const allowedGenes = new Set<string>([gene.trim().toUpperCase()]);
+  if (queryGene) allowedGenes.add(queryGene);
 
   // Build efficient, intronic-safe quoted Entrez queries (combining terms into minimal round-trips).
   // ALWAYS query by mapped Transcript / Gene + HGVS.c FIRST (assembly-independent), using genomic coordinates
@@ -2949,12 +3226,15 @@ async function searchClinVarId(
   if (!coordsOnly) {
     const primaryClauses: string[] = [];
     if (transcript) {
-      primaryClauses.push(`"${transcript}(${gene}):${normalizedHgvs}"`);
+      primaryClauses.push(`"${transcript}(${queryGene}):${normalizedHgvs}"`);
       primaryClauses.push(`"${transcript}:${normalizedHgvs}"`);
     }
-    primaryClauses.push(`("${gene}"[gene] AND "${normalizedHgvs}")`);
+    primaryClauses.push(`("${queryGene}"[gene] AND "${normalizedHgvs}")`);
+    if (queryGene !== gene.trim().toUpperCase()) {
+      primaryClauses.push(`("${gene}"[gene] AND "${normalizedHgvs}")`);
+    }
     if (hgvsStripped !== normalizedHgvs) {
-      primaryClauses.push(`("${gene}"[gene] AND "${hgvsStripped}")`);
+      primaryClauses.push(`("${queryGene}"[gene] AND "${hgvsStripped}")`);
     }
     queries.push(primaryClauses.join(' OR '));
 
@@ -2964,7 +3244,14 @@ async function searchClinVarId(
   }
   if (vepCoords) {
     const chrPosTag = vepCoords.genomeBuild === 'GRCh37' ? 'chrpos37' : 'chrpos38';
-    queries.push(`"${gene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[${chrPosTag}]`);
+    const minimal = trimVcfToMinimalInterval(vepCoords.pos, vepCoords.ref, vepCoords.alt);
+    if (minimal.start !== vepCoords.pos) {
+      queries.push(
+        `"${queryGene}"[gene] AND ${vepCoords.chr}[chr] AND (${vepCoords.pos}[${chrPosTag}] OR ${minimal.start}[${chrPosTag}])`
+      );
+    } else {
+      queries.push(`"${queryGene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[${chrPosTag}]`);
+    }
   }
 
   const seenIds = new Set<string>();
@@ -2991,15 +3278,17 @@ async function searchClinVarId(
     const resultMap = summaryData.result;
     if (!resultMap) continue;
 
-    // Pass 1: Strict HGVS + Gene match (and transcript match if provided)
+    // Pass 1: Strict HGVS + Gene + Transcript match (rejecting compound haplotypes & cross-isoform collisions)
     for (const id of ids) {
       const rec = resultMap[id] as ClinVarSummaryRecord | undefined;
       if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+      if (isCompoundOrHaplotypeClinVarRecord(rec)) continue;
 
+      const titleUpper = (rec.title ?? '').toUpperCase();
       const geneMatches =
         !rec.genes?.length ||
-        rec.genes.some((g) => g.symbol?.toUpperCase() === gene) ||
-        (rec.title ?? '').toUpperCase().includes(`(${gene})`);
+        rec.genes.some((g) => g.symbol && allowedGenes.has(g.symbol.toUpperCase())) ||
+        Array.from(allowedGenes).some((g) => titleUpper.includes(`(${g})`));
 
       if (!geneMatches) continue;
 
@@ -3013,48 +3302,27 @@ async function searchClinVarId(
 
       const hgvsExactMatch = candidateStrings.some((s) => matchesExactHgvs(s, normalizedHgvs));
       if (hgvsExactMatch) {
+        // When a specific RefSeq transcript was provided/resolved, require that ClinVar matches
+        // that transcript base OR matches the exact verified genomic allele (vepCoords), preventing
+        // an unrelated isoform's identical c. coordinate from being misassigned!
+        if (transcriptBase && /^N[MR]_\d+$/i.test(transcriptBase)) {
+          const recTxBases = extractAllRefSeqBasesFromTexts(candidateStrings);
+          const sameTxBase = recTxBases.has(transcriptBase);
+          if (sameTxBase) {
+            return { variationId: id, summary: rec };
+          }
+          if (vepCoords && matchesClinVarGenomicVepAllele(rec, vepCoords)) {
+            return { variationId: id, summary: rec };
+          }
+          // ClinVar record belongs to a DIFFERENT RefSeq isoform and genomic concordance is not proven: skip!
+          continue;
+        }
         return { variationId: id, summary: rec };
       }
 
-      // Pass 2: If VEP resolved GRCh38 exact position & ref/alt, verify canonical_spdi Ref/Alt match
-      // (also handling tandem-repeat normalized SPDI like MYH11 c.3757AAG[3] vs c.3766_3768del)
-      if (vepCoords) {
-        const vepRefLen = vepCoords.ref === '-' ? 0 : vepCoords.ref.length;
-        const vepAltLen = vepCoords.alt === '-' ? 0 : vepCoords.alt.length;
-        const vepDelta = vepRefLen - vepAltLen;
-
-        for (const vs of rec.variation_set ?? []) {
-          const spdi = (vs as { canonical_spdi?: string }).canonical_spdi;
-          const loc = vs.variation_loc?.find((l) => l.assembly_name === vepCoords.genomeBuild);
-          if (!spdi || !loc) continue;
-          if (String(loc.chr).replace(/^chr/i, '') !== vepCoords.chr) continue;
-
-          const spdiParts = spdi.split(':');
-          if (spdiParts.length !== 4) continue;
-
-          const locStart = Number(loc.start);
-          const locStop = Number(loc.stop || loc.start);
-          if (
-            locStart === vepCoords.pos &&
-            spdiParts[2].toUpperCase() === vepCoords.ref.toUpperCase() &&
-            spdiParts[3].toUpperCase() === vepCoords.alt.toUpperCase()
-          ) {
-            return { variationId: id, summary: rec };
-          }
-
-          // Tandem-repeat / left-vs-right shifted indel match within the same ClinVar GRCh38 repeat span
-          const spdiDelta = spdiParts[2].length - spdiParts[3].length;
-          if (
-            vepDelta !== 0 &&
-            spdiDelta === vepDelta &&
-            Number.isFinite(locStart) &&
-            Number.isFinite(locStop) &&
-            vepCoords.pos >= locStart - 1 &&
-            vepCoords.pos <= locStop + 1
-          ) {
-            return { variationId: id, summary: rec };
-          }
-        }
+      // Pass 2: Strict genomic allele / SPDI / repeat-motif match (NEVER length-only ±1 bp wildcard)
+      if (vepCoords && matchesClinVarGenomicVepAllele(rec, vepCoords)) {
+        return { variationId: id, summary: rec };
       }
     }
   }
@@ -3133,7 +3401,7 @@ async function fetchClinVarVcvXml(
       }
     }
 
-    // Parse all individual SCV ClinicalAssertions
+    // Parse strictly GERMLINE SCV ClinicalAssertions (excluding somatic clinical impact & oncogenicity assertions)
     const submissions: ConflictingSubmission[] = [];
     const assertionList = classified?.['ClinicalAssertionList'] as Record<string, unknown> | undefined;
     const rawAssertions = assertionList?.['ClinicalAssertion'];
@@ -3141,6 +3409,23 @@ async function fetchClinVarVcvXml(
 
     for (const item of assertions) {
       const a = item as Record<string, unknown>;
+      const cls = (a['Classification'] ?? a['Interpretation']) as Record<string, unknown> | undefined;
+      if (!cls) continue;
+
+      // Skip purely somatic / oncogenicity assertions so they never corrupt germline conflict counts
+      const germlineVal = extractText(cls['GermlineClassification']);
+      const hasSomaticOrOncogenic = Boolean(
+        cls['OncogenicityClassification'] || cls['SomaticClinicalImpact']
+      );
+      if (hasSomaticOrOncogenic && !germlineVal) {
+        continue;
+      }
+
+      const subVerdictEn = germlineVal || extractText(cls['Description']) || '';
+      if (!subVerdictEn || /^no(?:t|\s+classification)?\s+provided$/i.test(subVerdictEn.trim())) {
+        continue;
+      }
+
       const scvAcc = a['ClinVarAccession'] as Record<string, unknown> | undefined;
       const subId = a['ClinVarSubmissionID'] as Record<string, unknown> | undefined;
 
@@ -3149,16 +3434,10 @@ async function fetchClinVarVcvXml(
       const scvAccession = String(scvAcc?.['@_Acc'] || '').trim();
       const dateUpdated = String(scvAcc?.['@_DateUpdated'] || '').trim();
 
-      const cls = (a['Classification'] ?? a['Interpretation']) as Record<string, unknown> | undefined;
-      const subVerdictEn =
-        extractText(cls?.['GermlineClassification']) ||
-        extractText(cls?.['Description']) ||
-        'No especificado';
-
       const subDate =
-        String(cls?.['@_DateLastEvaluated'] || '').trim() || dateUpdated || 'Sin fecha';
+        String(cls['@_DateLastEvaluated'] || '').trim() || dateUpdated || 'Sin fecha';
 
-      const commentText = extractText(cls?.['Comment']);
+      const commentText = extractText(cls['Comment']);
 
       // Extract assertion method / criteria name if present
       let reviewCriteria = '';
@@ -3519,7 +3798,8 @@ async function fetchFranklinClassification(
   transcript: string,
   normalizedHgvs: string,
   vep: VepGenomicResolution | null,
-  genomeBuild: GenomeBuild
+  genomeBuild: GenomeBuild,
+  approvedGene?: string
 ): Promise<FranklinAcmgResult> {
   // Always honor vep.genomeBuild (the exact assembly from which vep.pos/ref/alt were extracted)
   // so GRCh38 coordinates can NEVER be sent or labeled as hg19 (or vice versa).
@@ -3565,8 +3845,8 @@ async function fetchFranklinClassification(
   }
 
   // Safety lock: when querying a known HGNC gene (non-genomic fallback), verify that Franklin's returned
-  // locus actually corresponds to our gene / transcript / HGVS.c (rejecting accidental 1-in-4 ref-base
-  // coincidences at an intergenic or unrelated-gene coordinate).
+  // locus actually corresponds to our gene / transcript / HGVS.c (rejecting both intergenic/wrong-gene hits
+  // AND intra-gene coordinate shifts on the same transcript base in large genes such as DMD, TTN, USH2A).
   const isKnownGeneQuery = Boolean(gene && !/^chr/i.test(gene) && !/^clinvar:/i.test(gene));
   if (franklinData && franklinData.classification && isKnownGeneQuery) {
     const fGene = (franklinData.gene || '').trim().toUpperCase();
@@ -3574,13 +3854,36 @@ async function fetchFranklinClassification(
     const targetTxBase = transcript ? parseTranscriptVersion(transcript).base : '';
     const fCdot = (franklinData.c_dot || '').trim();
 
-    const sameGene = Boolean(fGene && fGene === gene.toUpperCase());
+    const allowedGenes = new Set<string>([gene.trim().toUpperCase()]);
+    if (approvedGene) allowedGenes.add(approvedGene.trim().toUpperCase());
+
+    const sameGene = Boolean(fGene && allowedGenes.has(fGene));
     const sameTxBase = Boolean(fTxBase && targetTxBase && fTxBase === targetTxBase);
     const sameHgvs = Boolean(fCdot && normalizedHgvs && matchesExactHgvs(fCdot, normalizedHgvs));
 
-    if (!sameGene && !sameTxBase && !sameHgvs) {
+    // When Franklin annotates on the EXACT same transcript accession base and returns a c_dot,
+    // verify c_dot concordance so an intra-gene shift (e.g. wrong assembly or shifted version) cannot slip through.
+    let sameTxCdotConflict = false;
+    if (sameTxBase && fCdot && normalizedHgvs && !sameHgvs) {
+      const isSimpleSnv = /^c\.[\-*]?\d+(?:[+-]\d+)?[ACGT]>[ACGT]$/i.test(normalizedHgvs);
+      if (isSimpleSnv) {
+        sameTxCdotConflict = true;
+      } else {
+        const targetAnchor = normalizedHgvs.match(/^c\.([\-*]?\d+)/i);
+        const fAnchor = fCdot.match(/^c\.([\-*]?\d+)/i);
+        if (targetAnchor && fAnchor) {
+          const p1 = Number.parseInt(targetAnchor[1].replace('*', ''), 10);
+          const p2 = Number.parseInt(fAnchor[1].replace('*', ''), 10);
+          if (Number.isFinite(p1) && Number.isFinite(p2) && Math.abs(p1 - p2) > 25) {
+            sameTxCdotConflict = true;
+          }
+        }
+      }
+    }
+
+    if ((!sameGene && !sameTxBase && !sameHgvs) || sameTxCdotConflict) {
       console.warn(
-        `[franklin] Rejected mismatched locus for ${gene} ${normalizedHgvs} (${genomicKey || 'unknown'}): Franklin returned gene=${fGene || 'intergenic'}, tx=${franklinData.transcript || '-'}, c_dot=${fCdot || '-'}`
+        `[franklin] Rejected mismatched locus for ${gene} ${transcript || ''} ${normalizedHgvs} (${genomicKey || 'unknown'}): Franklin returned gene=${fGene || 'intergenic'}, tx=${franklinData.transcript || '-'}, c_dot=${fCdot || '-'}`
       );
       franklinData = null;
     }
@@ -4362,8 +4665,12 @@ async function resolveTranscriptByProteinChange(
         if (reg) regionsToFetch.push(reg);
       }
     }
-    if (regionsToFetch.length > 0) {
-      intronicSeqByRegion = await fetchGenomicRegionSequences(regionsToFetch);
+    const uniqueRegions = Array.from(new Set(regionsToFetch));
+    if (uniqueRegions.length > 0) {
+      intronicSeqByRegion = await fetchGenomicRegionSequences(uniqueRegions, 'GRCh38');
+      if (Object.keys(intronicSeqByRegion).length < uniqueRegions.length) {
+        hadTransientError = true;
+      }
     }
   }
 
@@ -4509,10 +4816,18 @@ async function resolveTranscriptByProteinChange(
     discardedTranscripts.push(observedProtein ? `${cleanAcc} (${observedProtein})` : cleanAcc);
   };
 
+  const approvedGene = catalog.resolvedApprovedSymbol?.trim().toUpperCase() || '';
+  const allowedGenes = new Set<string>([gene.toUpperCase()]);
+  if (approvedGene) allowedGenes.add(approvedGene);
+
   try {
-    const clauses = [`("${gene}"[gene] AND "${normalizedHgvs}")`];
-    if (hgvsStripped !== normalizedHgvs) {
-      clauses.push(`("${gene}"[gene] AND "${hgvsStripped}")`);
+    const queryGenes = Array.from(allowedGenes);
+    const clauses: string[] = [];
+    for (const g of queryGenes) {
+      clauses.push(`("${g}"[gene] AND "${normalizedHgvs}")`);
+      if (hgvsStripped !== normalizedHgvs) {
+        clauses.push(`("${g}"[gene] AND "${hgvsStripped}")`);
+      }
     }
     const term = clauses.join(' OR ');
     const searchUrl = `${NCBI_BASE}/esearch.fcgi?db=clinvar&retmode=json&retmax=25&term=${encodeURIComponent(term)}&tool=SNVReClass&email=bioinformatics@snvreclass.local`;
@@ -4532,11 +4847,13 @@ async function resolveTranscriptByProteinChange(
           for (const id of ids) {
             const rec = resultMap[id] as ClinVarSummaryRecord | undefined;
             if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+            if (isCompoundOrHaplotypeClinVarRecord(rec)) continue;
 
+            const titleUpper = (rec.title ?? '').toUpperCase();
             const geneMatches =
               !rec.genes?.length ||
-              rec.genes.some((g) => g.symbol?.toUpperCase() === gene) ||
-              (rec.title ?? '').toUpperCase().includes(`(${gene})`);
+              rec.genes.some((g) => g.symbol && allowedGenes.has(g.symbol.toUpperCase())) ||
+              queryGenes.some((g) => titleUpper.includes(`(${g})`));
             if (!geneMatches) continue;
 
             const candStrings: string[] = [];
@@ -4601,6 +4918,18 @@ async function resolveTranscriptByProteinChange(
                   }
                   continue;
                 }
+                // If an intronic reference allele was provided and boundary geometry matched,
+                // do NOT blindly accept an unverified reference nucleotide when sequence fetch failed transiently;
+                // fall through to Stage 2 VEP verification.
+                if (
+                  intronicAnchor.refAllele &&
+                  bCheck.known &&
+                  bCheck.isCurrentVersion &&
+                  bCheck.match &&
+                  bCheck.refMatches === null
+                ) {
+                  continue;
+                }
                 const boundaryMatch = bCheck.match;
                 matchedHits.push({
                   variationId: id,
@@ -4636,7 +4965,7 @@ async function resolveTranscriptByProteinChange(
     }
 
     // Stage 1B: Rational retrospective check of historical RefSeq / prior MANE Select versions inside ClinVar VCV XML
-    // Catches retired RefSeq versions where NCBI shifted the 5'/ATG coordinates (e.g. TAF1 NM_004606.3 -> .5, AMPD1 NM_000036.2 -> .3)
+    // Uses structured <HGVS> XML blocks inside the single <SimpleAllele> so each NM_ expression is paired ONLY with its own sibling NP_ protein expression.
     if (matchedHits.length === 0 && unmatchedGeneClinvar.length > 0) {
       const inputCoding = parseCodingChangeForOffset(normalizedHgvs);
       for (const cand of unmatchedGeneClinvar.slice(0, 3)) {
@@ -4645,102 +4974,140 @@ async function resolveTranscriptByProteinChange(
           const vcvResp = await throttledNcbiFetch(vcvUrl, delayMs, useNcbiApiKey, requestApiKey);
           if (!vcvResp.ok) continue;
           const rawXml = await vcvResp.text();
-          const xml = rawXml.replace(/&gt;/gi, '>').replace(/&lt;/gi, '<');
 
-          // Extract all NM_xxx.v:c.... expressions from the VCV XML
-          const nmExprMatches = Array.from(
-            new Set(
-              Array.from(xml.matchAll(/\b(NM_\d+(?:\.\d+)?):([cn]\.[^\s<"|;,()]+)/gi)).map(
-                (m) => `${m[1].replace(/^nm_/i, 'NM_')}:${m[2]}`
-              )
-            )
-          );
-          const matchingHistExprs = nmExprMatches.filter((expr) =>
-            matchesExactHgvs(expr, normalizedHgvs)
-          );
-          if (matchingHistExprs.length === 0) continue;
+          const toObjArray = (val: unknown): Array<Record<string, unknown>> =>
+            Array.isArray(val)
+              ? (val as Array<Record<string, unknown>>)
+              : val && typeof val === 'object'
+                ? [val as Record<string, unknown>]
+                : [];
 
-          // Rank matching historical expressions by transcript priority (latest prior MANE Select first)
-          const rankedHist = matchingHistExprs
-            .map((expr) => {
-              const acc = expr.split(':')[0];
-              const scored = scoreTranscriptCandidate(acc, catalog);
-              return { acc, expr, ...scored };
-            })
-            .sort((a, b) => b.score - a.score);
-          const bestHist = rankedHist[0];
+          const parsedVcv = xmlParser.parse(rawXml) as Record<string, unknown>;
+          const clinvarResult = (parsedVcv['ClinVarResult-Set'] ?? parsedVcv) as Record<string, unknown> | undefined;
+          const archiveList = toObjArray(clinvarResult?.VariationArchive);
+          const archive = archiveList[0];
+          const recordObj = (archive?.ClassifiedRecord ?? archive?.InterpretedRecord ?? archive?.IncludedRecord) as Record<string, unknown> | undefined;
 
-          // Strictly verify protein concordance for this historical transcript (skip p. check for intronic +/- positions)
-          let proteinVerified = false;
-          let matchedP = inputProteinChange;
+          // Strictly skip haplotype / genotype records with multiple alleles
+          if (recordObj?.Haplotype || recordObj?.Genotype) continue;
+          const simpleAlleles = toObjArray(recordObj?.SimpleAllele);
+          if (simpleAlleles.length !== 1) continue;
 
-          if (isIntronicOffsetMode) {
-            proteinVerified = true;
-            matchedP = 'Intronic position (+/- · c. verified)';
-          } else if (expectNoProteinChange) {
-            if (!cand.titleProtein || isNoProteinChangeNotation(cand.titleProtein)) {
+          const hgvsListObj = simpleAlleles[0]?.HGVSlist as Record<string, unknown> | undefined;
+          const hgvsNodes = toObjArray(hgvsListObj?.HGVS);
+
+          const pairedHistCandidates: Array<{
+            acc: string;
+            nucExpr: string;
+            siblingProtein: string;
+            score: number;
+            source: TranscriptSource;
+          }> = [];
+
+          for (const node of hgvsNodes) {
+            const nucObj = node?.NucleotideExpression as Record<string, unknown> | undefined;
+            const rawNucExpr = extractText(nucObj?.Expression).trim();
+            if (!rawNucExpr || !/^NM_\d+(?:\.\d+)?:/i.test(rawNucExpr)) continue;
+            const cleanNucExpr = rawNucExpr.replace(/^nm_/i, 'NM_');
+            if (!matchesExactHgvs(cleanNucExpr, normalizedHgvs)) continue;
+
+            const protObj = node?.ProteinExpression as Record<string, unknown> | undefined;
+            const rawProtExpr = extractText(protObj?.Expression).trim();
+            const siblingProteinMatch = rawProtExpr.match(/:\s*(p\.\([^)\s]+\)|p\.[^\s]+)/i);
+            const siblingProtein = siblingProteinMatch ? siblingProteinMatch[1] : '';
+
+            const acc = cleanNucExpr.split(':')[0];
+            const scored = scoreTranscriptCandidate(acc, catalog);
+            pairedHistCandidates.push({
+              acc,
+              nucExpr: cleanNucExpr,
+              siblingProtein,
+              score: scored.score,
+              source: scored.source,
+            });
+          }
+
+          if (pairedHistCandidates.length === 0) continue;
+          pairedHistCandidates.sort((a, b) => b.score - a.score);
+
+          // Evaluate each matching historical <HGVS> pair in priority order and accept the first whose protein strictly matches
+          let acceptedHist: {
+            acc: string;
+            source: TranscriptSource;
+            score: number;
+            matchedP: string;
+          } | null = null;
+
+          for (const pair of pairedHistCandidates) {
+            let proteinVerified = false;
+            let matchedP = inputProteinChange;
+
+            if (isIntronicOffsetMode) {
               proteinVerified = true;
-              matchedP = 'No protein change / splicing (p.0)';
-            }
-          } else if (isSubstitutionCodonConsistent(normalizedHgvs, inputProteinChange)) {
-            // 1) Check ClinVar summary protein_change list (e.g. "M343I, M306I, M310I") or NP_ expressions in VCV XML
-            const summaryProtTokens = (cand.summary.protein_change || '')
-              .split(/[,;]+/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            const xmlNpTokens = Array.from(
-              new Set(
-                Array.from(
-                  xml.matchAll(/\bNP_\d+(?:\.\d+)?:(p\.\([^)\s<"|;,]+\)|p\.[^\s<"|;,()]+)/gi)
-                ).map((m) => m[1])
-              )
-            );
-            const directProtMatch = [...summaryProtTokens, ...xmlNpTokens].find((p) =>
-              proteinChangesMatch(p, inputProteinChange)
-            );
-            if (directProtMatch) {
-              proteinVerified = true;
-              matchedP = normalizeProteinChange(directProtMatch);
-            }
+              matchedP = 'Intronic position (+/- · c. verified)';
+            } else if (expectNoProteinChange) {
+              if (!pair.siblingProtein || isNoProteinChangeNotation(pair.siblingProtein)) {
+                if (!cand.titleProtein || isNoProteinChangeNotation(cand.titleProtein)) {
+                  proteinVerified = true;
+                  matchedP = 'No protein change / splicing (p.0)';
+                }
+              }
+            } else if (isSubstitutionCodonConsistent(normalizedHgvs, inputProteinChange)) {
+              // 1) Strict sibling <ProteinExpression> inside the exact same <HGVS> node
+              if (pair.siblingProtein && proteinChangesMatch(pair.siblingProtein, inputProteinChange)) {
+                proteinVerified = true;
+                matchedP = normalizeProteinChange(pair.siblingProtein);
+              }
 
-            // 2) Rational frame-preserving codon-offset verification against the current RefSeq expression in title
-            // e.g. NM_004606.3:c.2380A>G vs NM_004606.5:c.2320A>G (p.Ile774Val): deltaC = +60 -> +20 codons -> p.Ile794Val!
-            if (!proteinVerified && inputCoding && cand.titleProtein && cand.summary.title) {
-              const titleCdnaMatch = cand.summary.title.match(/:(c\.[^\s()]+)/i);
-              const titleCoding = titleCdnaMatch
-                ? parseCodingChangeForOffset(titleCdnaMatch[1])
-                : null;
-              if (
-                titleCoding &&
-                titleCoding.suffix === inputCoding.suffix &&
-                titleCoding.span === inputCoding.span
-              ) {
-                const deltaC = inputCoding.pos - titleCoding.pos;
-                if (deltaC % 3 === 0) {
-                  const shiftedP = shiftProteinCodonPosition(cand.titleProtein, deltaC / 3);
-                  if (shiftedP && proteinChangesMatch(shiftedP, inputProteinChange)) {
-                    proteinVerified = true;
-                    matchedP = normalizeProteinChange(inputProteinChange);
+              // 2) Rational frame-preserving codon-offset verification against the current RefSeq expression in title
+              // e.g. NM_004606.3:c.2380A>G vs NM_004606.5:c.2320A>G (p.Ile774Val): deltaC = +60 -> +20 codons -> p.Ile794Val!
+              if (!proteinVerified && !pair.siblingProtein && inputCoding && cand.titleProtein && cand.summary.title) {
+                const titleCdnaMatch = cand.summary.title.match(/:(c\.[^\s()]+)/i);
+                const titleCoding = titleCdnaMatch
+                  ? parseCodingChangeForOffset(titleCdnaMatch[1])
+                  : null;
+                if (
+                  titleCoding &&
+                  titleCoding.suffix === inputCoding.suffix &&
+                  titleCoding.span === inputCoding.span
+                ) {
+                  const deltaC = inputCoding.pos - titleCoding.pos;
+                  if (deltaC % 3 === 0) {
+                    const shiftedP = shiftProteinCodonPosition(cand.titleProtein, deltaC / 3);
+                    if (shiftedP && proteinChangesMatch(shiftedP, inputProteinChange)) {
+                      proteinVerified = true;
+                      matchedP = normalizeProteinChange(inputProteinChange);
+                    }
                   }
                 }
               }
             }
+
+            if (proteinVerified) {
+              acceptedHist = {
+                acc: pair.acc,
+                source: pair.source,
+                score: pair.score,
+                matchedP,
+              };
+              break;
+            }
           }
 
-          if (proteinVerified) {
+          if (acceptedHist) {
             const currentRefText = cand.titleTranscript
               ? ` (updated in ClinVar to ${cand.titleTranscript}${cand.titleProtein ? ` ${cand.titleProtein}` : ''})`
               : '';
             matchedHits.push({
               variationId: cand.variationId,
               summary: cand.summary,
-              transcript: bestHist.acc,
-              protein: matchedP,
-              score: bestHist.score,
-              source: bestHist.source,
+              transcript: acceptedHist.acc,
+              protein: acceptedHist.matchedP,
+              score: acceptedHist.score,
+              source: acceptedHist.source,
               customNote: expectNoProteinChange
-                ? `Historical transcript ${bestHist.acc} (${bestHist.source}) confirmed in ClinVar with no direct protein change${currentRefText}.`
-                : `Historical transcript ${bestHist.acc} (${bestHist.source}) confirmed in ClinVar with ${matchedP}${currentRefText}.`,
+                ? `Historical transcript ${acceptedHist.acc} (${acceptedHist.source}) confirmed in ClinVar with no direct protein change${currentRefText}.`
+                : `Historical transcript ${acceptedHist.acc} (${acceptedHist.source}) confirmed in ClinVar with ${acceptedHist.matchedP}${currentRefText}.`,
             });
             break;
           }
@@ -4931,7 +5298,7 @@ async function resolveTranscriptByProteinChange(
       return null;
     }
     const tcs = (hit.transcript_consequences ?? []).filter(
-      (tc) => !tc.gene_symbol || tc.gene_symbol.toUpperCase() === gene
+      (tc) => !tc.gene_symbol || allowedGenes.has(tc.gene_symbol.toUpperCase())
     );
 
     const buildVepObj = (
@@ -4948,7 +5315,7 @@ async function resolveTranscriptByProteinChange(
       caddPhred: null,
       alphaMissense: null,
       transcriptUsed: cand.acc || tc?.transcript_id || '',
-      geneSymbol: tc?.gene_symbol || gene,
+      geneSymbol: tc?.gene_symbol || approvedGene || gene,
     });
 
     const candBase = cand.acc ? parseTranscriptVersion(cand.acc).base : '';
@@ -4958,7 +5325,9 @@ async function resolveTranscriptByProteinChange(
         ? true
         : tcIds.some((id) => parseTranscriptVersion(id).base === candBase);
       const sameCdna = tc.hgvsc ? matchesExactHgvs(tc.hgvsc, normalizedHgvs) : false;
-      if (!sameTranscript && !sameCdna) return false;
+      // When probing a specific candidate transcript, strictly require matching THAT transcript (never cross-match isoform B and label it as isoform A)
+      if (!isGeneFallback && !sameTranscript) return false;
+      if (isGeneFallback && !sameCdna) return false;
 
       if (isIntronicOffsetMode) {
         // Intronic +/- position: NEVER reject on HGVS.p (accepts blank, p.?, p.0, 1-letter or 3-letter AA); accept based on transcript + c. consistency
@@ -5353,10 +5722,10 @@ function buildGenomicCacheKey(
   alt: string
 ): string {
   if (ref.length + alt.length <= 140) {
-    return `v22|${genomeBuild}|4col_genomic|${chr}|${pos}|${ref}|${alt}`;
+    return `v23|${genomeBuild}|4col_genomic|${chr}|${pos}|${ref}|${alt}`;
   }
   const digest = crypto.createHash('sha256').update(`${ref}|${alt}`).digest('hex').slice(0, 16);
-  return `v22|${genomeBuild}|4col_genomic|${chr}|${pos}|sha:${digest}`;
+  return `v23|${genomeBuild}|4col_genomic|${chr}|${pos}|sha:${digest}`;
 }
 
 function formatFallbackGenomicHgvs(pos: number, ref: string, alt: string): string {
@@ -5593,14 +5962,22 @@ export async function prefetchGenomicWithEnsemblVepBatch(
     });
   }
 
+  // Batch-verify REF alleles against the selected assembly first so wrong-assembly / wrong-REF rows
+  // are cached in genomicRegionSeqCache and skipped before wasting VEP POST calls.
+  const refCheckMap = toQuery.length > 0 ? await verifyGenomicRefAlleles(toQuery, genomeBuild) : new Map();
+  const validToQuery = toQuery.filter((item) => {
+    const check = refCheckMap.get(`${item.chr}|${item.pos}|${item.ref}`);
+    return !check || check.ok;
+  });
+
   let prefetched = 0;
   // Send chunks of 30 variants per POST (conservative size for low latency, far below Ensembl's 200-variant limit)
   const chunkSize = genomeBuild === 'GRCh37' ? 20 : 30;
-  for (let offset = 0; offset < toQuery.length; offset += chunkSize) {
+  for (let offset = 0; offset < validToQuery.length; offset += chunkSize) {
     const batchStage: QueryStage =
       genomeBuild === 'GRCh37' ? 'ensembl_vep_batch_grch37' : 'ensembl_vep_batch_grch38';
     emitQueryStage(batchStage);
-    const chunk = toQuery.slice(offset, offset + chunkSize);
+    const chunk = validToQuery.slice(offset, offset + chunkSize);
     const res = await safeEnsemblPostJson<GenomicVepItem[]>(
       url,
       { variants: chunk.map((c) => c.vcfLine) },
@@ -5707,6 +6084,7 @@ async function searchClinVarByGenomicCoords(
           for (const id of ids) {
             const rec = resultMap[id] as ClinVarSummaryRecord | undefined;
             if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+            if (isCompoundOrHaplotypeClinVarRecord(rec)) continue;
 
             const vsList = rec.variation_set ?? [];
             const candStrings: string[] = [];
@@ -5850,7 +6228,7 @@ export function lookupVariantCacheOnly(params: {
   if (params.mode === '1col_clinvar') {
     const cleanId = normalizeClinvarVariationId(params.clinvarId || params.hgvs || params.gene);
     if (!cleanId) return null;
-    cacheKey = `v15|ANY|1col_clinvar|${cleanId}`;
+    cacheKey = `v16|ANY|1col_clinvar|${cleanId}`;
   } else if (params.mode === '4col_genomic') {
     const parsedCoords = normalizeGenomicCoords(params.chrom, params.pos, params.ref, params.alt);
     if (!parsedCoords) return null;
@@ -5877,11 +6255,11 @@ export function lookupVariantCacheOnly(params: {
               ? 'INTRONIC_C_ONLY'
               : canonicalProtKey || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v23|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     let cached = scopedCache.get(cacheKey);
     if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
-      const legacyKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+      const legacyKey = `v23|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
       cached = scopedCache.get(legacyKey);
     }
     if (!cached) return null;
@@ -5983,7 +6361,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v15|ANY|1col_clinvar|${cleanId}`;
+    cacheKey = `v16|ANY|1col_clinvar|${cleanId}`;
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -6079,6 +6457,39 @@ export async function annotateVariant(params: {
       if (cached) {
         return { ...cached, fromCache: true, latencyMs: Date.now() - startMs };
       }
+    }
+
+    // Step 0: Verify user's REF allele against the actual reference sequence of the selected genome build (GRCh37 or GRCh38).
+    // Prevents silent wrong-assembly misclassification when hg38 coordinates are submitted under hg19 (or vice versa).
+    const refCheckMap = await verifyGenomicRefAlleles([parsedCoords], genomeBuild);
+    const refCheck = refCheckMap.get(`${parsedCoords.chr}|${parsedCoords.pos}|${parsedCoords.ref}`);
+    if (refCheck && !refCheck.ok) {
+      const mismatchResult: VariantAnnotationResult = {
+        cacheKey,
+        gene: `chr${parsedCoords.chr}`,
+        chromosome: normalizeChromosomeTag(parsedCoords.chr),
+        inputHgvs: coordLabel,
+        normalizedHgvs: formatFallbackGenomicHgvs(parsedCoords.pos, parsedCoords.ref, parsedCoords.alt),
+        isNearIntronic: false,
+        inputTranscript: '',
+        resolvedTranscript: '',
+        transcriptSource: 'No resuelto',
+        proteinCheckNote: `REF allele mismatch on ${genomeBuild} (${buildSuffix}) at chr${parsedCoords.chr}:${parsedCoords.pos}: provided REF=${parsedCoords.ref}, genomic reference=${refCheck.observedRef}. Verify the selected genome build (hg19/GRCh37 vs hg38/GRCh38) and REF/ALT alleles.`,
+        foundInClinVar: false,
+        category: 'not_found',
+        verdictLabelEs: 'Alelo REF incompatible con el genoma',
+        verdictRawEn: 'REF allele mismatch for selected genome build',
+        verdictDate: '',
+        reviewStatusEn: '',
+        reviewStrengthLabel: '',
+        reviewStars: 0,
+        sourceLabel: '',
+        fromCache: false,
+        cachedAt: new Date().toISOString(),
+        latencyMs: Date.now() - startMs,
+      };
+      scopedCache.set(cacheKey, mismatchResult);
+      return mismatchResult;
     }
 
     // Step 1: Map VCF coordinates in exact selected assembly (GRCh37 or GRCh38) via Ensembl VEP (uses batch-prefetched memory cache when available)
@@ -6206,12 +6617,12 @@ export async function annotateVariant(params: {
               ? 'INTRONIC_C_ONLY'
               : canonicalProtKey || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v23|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
       let cached = scopedCache.get(cacheKey);
       if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
-        const legacyKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+        const legacyKey = `v23|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
         cached = scopedCache.get(legacyKey);
       }
       if (cached) {
@@ -6234,6 +6645,12 @@ export async function annotateVariant(params: {
 
   const isThreePrimeUtrMode =
     params.mode === '3col_protein' && isThreePrimeUtrHgvs(normalizedHgvs);
+  const isMissingProteinFallbackMode =
+    params.mode === '3col_protein' &&
+    !isThreePrimeUtrMode &&
+    !inputProteinChange &&
+    parseIntronicAnchor(normalizedHgvs) === null &&
+    !isAnyIntronicHgvs(normalizedHgvs);
 
   if (
     params.mode === '3col_protein' &&
@@ -6334,7 +6751,7 @@ export async function annotateVariant(params: {
       }
       return noMatchResult;
     }
-  } else if (params.mode === '2col_mane' || isThreePrimeUtrMode) {
+  } else if (params.mode === '2col_mane' || isThreePrimeUtrMode || isMissingProteinFallbackMode) {
     if (isThreePrimeUtrMode) {
       validationState = '3_PRIME_UTR';
     }
@@ -6363,8 +6780,14 @@ export async function annotateVariant(params: {
       ? refRes.proteinCheckNote
         ? `3' UTR (3_PRIME_UTR): ${refRes.proteinCheckNote}`
         : `3' UTR (3_PRIME_UTR): reference nucleotide verified in ${refRes.resolvedTranscript || gene}.`
-      : refRes.proteinCheckNote;
-    maneWarning = refRes.maneWarning;
+      : isMissingProteinFallbackMode
+        ? refRes.proteinCheckNote
+          ? `HGVS.p empty (reference-nucleotide fallback): ${refRes.proteinCheckNote}`
+          : `HGVS.p empty: reference nucleotide verified in ${refRes.resolvedTranscript || gene}.`
+        : refRes.proteinCheckNote;
+    maneWarning = isMissingProteinFallbackMode
+      ? `HGVS.p was empty for this non-intronic row; transcript ${refRes.resolvedTranscript || gene} was inferred by reference nucleotide only (higher isoform ambiguity risk).`
+      : refRes.maneWarning;
     discardedTranscripts = refRes.discardedTranscripts;
     if (refRes.vepCoords) {
       vepCoords = refRes.vepCoords;
@@ -6434,6 +6857,8 @@ export async function annotateVariant(params: {
 
   // Step 2: Search ClinVar (intronic-safe exact matching; never crashes batch if a query fails)
   const searchTranscript = resolvedTranscript || queryTranscript;
+  const approvedGeneSymbol =
+    geneCatalogCache.get(gene)?.data?.resolvedApprovedSymbol?.trim().toUpperCase() || undefined;
   if (!clinvarMatch && params.mode !== '1col_clinvar' && params.mode !== '4col_genomic') {
     try {
       clinvarMatch = await searchClinVarId(
@@ -6443,7 +6868,9 @@ export async function annotateVariant(params: {
         delayMs,
         vepCoords,
         useNcbiApiKey,
-        requestApiKey
+        requestApiKey,
+        false,
+        approvedGeneSymbol
       );
     } catch {
       clinvarMatch = null;
@@ -6458,7 +6885,7 @@ export async function annotateVariant(params: {
     try {
       vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
         genomeBuild: 'GRCh38',
-        strictTranscript: params.mode === '2col_mane',
+        strictTranscript: Boolean(searchTranscript || params.mode === '2col_mane'),
       });
       if (vepCoords) vepCoordsBuild = vepCoords.genomeBuild;
       // In 2-column mode, if resolved transcript failed to map in VEP/ClinVar, retrospectively try up to 3 prior versions
@@ -6492,7 +6919,9 @@ export async function annotateVariant(params: {
               delayMs,
               null,
               useNcbiApiKey,
-              requestApiKey
+              requestApiKey,
+              false,
+              approvedGeneSymbol
             );
             if (prevClinvar) {
               clinvarMatch = prevClinvar;
@@ -6513,7 +6942,8 @@ export async function annotateVariant(params: {
           vepCoords,
           useNcbiApiKey,
           requestApiKey,
-          true
+          true,
+          approvedGeneSymbol
         );
       }
     } catch {
@@ -6751,7 +7181,8 @@ export async function annotateVariant(params: {
     finalFranklinNm,
     normalizedHgvs,
     vepCoords,
-    vepCoords.genomeBuild
+    vepCoords.genomeBuild,
+    approvedGeneSymbol
   );
 
   // If Franklin could not classify on GRCh37 (hg19), retry once with real GRCh38 (hg38) coordinates
@@ -6761,7 +7192,7 @@ export async function annotateVariant(params: {
       grch38Backup ||
       (await resolveWithEnsemblVep(gene, finalFranklinNm || searchTranscript, normalizedHgvs, {
         genomeBuild: 'GRCh38',
-        strictTranscript: Boolean(resolvedTranscript || params.mode === '2col_mane'),
+        strictTranscript: Boolean(resolvedTranscript || searchTranscript || params.mode === '2col_mane'),
       }));
     if (vep38) {
       const retry38 = await fetchFranklinClassification(
@@ -6769,7 +7200,8 @@ export async function annotateVariant(params: {
         finalFranklinNm,
         normalizedHgvs,
         vep38,
-        'GRCh38'
+        'GRCh38',
+        approvedGeneSymbol
       );
       if (retry38.available) {
         franklinResult = retry38;
