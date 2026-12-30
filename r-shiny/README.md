@@ -1,5 +1,7 @@
 # SNV Re-Class (R Shiny)
 
+**Web Application:** [https://snvreclass.com/](https://snvreclass.com/)
+
 Local R Shiny application for clinical re-mapping of germline variants in **ClinVar (NCBI)** and **Franklin / ACMG**, featuring a local disk cache, NCBI rate-limit control, an editable variant table, and color-coded Excel (`.xlsx`) export.
 
 ## Prerequisites
@@ -137,8 +139,4 @@ Completed queries are automatically cached in `./snvreclass_local_cache` next to
 From the **Cache → Advanced options** panel in the web application, you can back up and reuse your full local cache across sessions:
 
 - **Export full cache (`.json`)**: Click **Export cache (`.json`)** to download a complete, valid JSON snapshot of all currently cached variant records together with export metadata (`format`, `schemaVersion`, `exportedAt`, and `totalEntries`). The downloaded file automatically includes the download date in its filename (e.g. `snv_reclass_cache_YYYY-MM-DD.json`).
-- **Re-import cache (`.json`)**: Click **Import cache (`.json`)** and select a previously exported cache file. The application validates the JSON structure, merges all valid records into the active cache (refreshing their session availability), and displays a confirmation summary showing how many entries were added or updated so subsequent lookups resolve directly from cache without re-querying external APIs.
-
-## Github open project
-
-[Access the web application](https://snvreclass.com/)
+- **Re-import cache (`.json`)**: Click **Merge cache (`.json`)** to combine one or more previously exported cache files into your active cache without overwriting existing entries (automatically deduplicating variants), or **Replace cache (`.json`)** to start fresh from a single snapshot.
