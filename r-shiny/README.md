@@ -66,7 +66,7 @@ When the transcript is omitted and `Gene + HGVS.c + HGVS.p` is supplied, SNV Re-
   $$\text{pos}_{c.} \in \{3n - 2,\; 3n - 1,\; 3n\}$$
   If `HGVS.c` and `HGVS.p` are mathematically inconsistent (e.g., `c.5095C>T` paired with `p.Ala100Val`), execution fails fast without emitting an erroneous annotation.
 - **Indels, duplications, insertions, delins & frameshifts**: Variants involving `del`, `dup`, `ins`, `delins`, or frameshifts (`fs`) automatically **bypass** the strict $3n-2 / 3n-1 / 3n$ arithmetic filter (since shifting reading frames and 3' normalization can decouple nucleotide and codon indices) and proceed directly to transcript-level consequence verification.
-- **Protein consequence matching**: Accepts 3-letter (`p.Arg1699Trp`), 1-letter (`p.R1699W`), nonsense (`Ter`, `*`, `X`, `Stop`), synonymous (`p.=`, `p.Thr854=`), frameshift (`p.Ser1982fs`, `p.Ser1982ArgfsTer22`), and splice/unknown (`p.0`, `p.?`) notations. The highest-priority transcript whose predicted or ClinVar protein consequence matches `HGVS.p` is selected and reported with its exact version.
+- **Protein consequence matching**: Accepts both **1-letter** and **3-letter** amino acid formats (with or without the `p.` prefix or parentheses `p.(...)`) across **missense** (`p.Arg1699Trp`, `R1699W`), **nonsense** (`p.Gln163Ter`, `Q163*`, `Q163X`, `Gln163Stop`, stop-loss `ext`), **frameshift** (long, short, range/delins, and immediate-stop forms such as `p.Ser1982ArgfsTer22`, `S1982Rfs*22`, `p.Ser1982fs`, `S1982fs`, `p.S1982_L1983delinsRfs*22`, `p.E1829*fs*1`), synonymous (`p.=`, `p.Thr854=`, `T854=`), start-loss (`p.Met1?`, `M1?`), in-frame indels (`F508del`, `Phe508del`), and **intronic / splicing** notations (`p.?`, `p.0`, `.`, `-`, `splice`, or predicted 1-/3-letter consequences). The highest-priority transcript whose predicted or ClinVar protein consequence matches `HGVS.p` is selected and reported with its exact version.
 
 #### 2. Intronic variants with `+/-` offset (`c.XXXX+P` / `c.XXXX-P`)
 
@@ -96,7 +96,7 @@ To maximize speed without saturating public bioinformatics servers, the web appl
 
 | Endpoint & method | When it is called | What it retrieves & how it is used |
 |---|---|---|
-| `GET /esearch.fcgi` (`db=clinvar`) | All uncached HGVS and genomic modes (skipped in `1-col ClinVar ID`) | Searches ClinVar Variation IDs using exact `Transcript:HGVS.c`, `Gene + HGVS.c`, or assembly-specific genomic coordinates (`GRCh37`/`GRCh38`). |
+| `GET /esearch.fcgi` (`db=clinvar`) | All uncached HGVS and genomic modes (skipped in `1-col ClinVar ID`) | In all HGVS modes, **always queries first by mapped `Transcript:HGVS.c` and `Gene + HGVS.c`** (assembly-independent), using genomic coordinates (`GRCh37`/`GRCh38`) only as a secondary fallback (or primary query in `4col_genomic`). |
 | `GET /esummary.fcgi` (`db=clinvar`) | Directly in `1-col ClinVar ID`, and on `esearch` hits in all other modes | Fetches structured ClinVar record summaries (titles, RefSeq `NM_`, genomic allele coordinates, germline classification, review status) to enforce strict allele/transcript verification. |
 | `GET /efetch.fcgi` (`db=clinvar&rettype=vcv`) | Only when a verified ClinVar match is found | Downloads the official ClinVar VCV XML record to extract the authoritative germline classification, evaluation date, review stars, and per-submitter breakdown for Conflicting/VUS variants. |
 | `GET /esearch.fcgi` + `esummary.fcgi` (`db=nuccore`) | Rare fallback in `3-col HGVS.p` / `2-col MANE` modes | Retrieves curated RefSeq `NM_` accessions when an isoform is absent from Ensembl's gene catalog (cached per gene for 6 hours). |
@@ -110,15 +110,29 @@ To maximize speed without saturating public bioinformatics servers, the web appl
 | `GET /xrefs/id/{enstId}?external_db=RefSeq_mRNA` *(GRCh38)* | Lazy single + memory cache | Maps `ENST` transcripts to RefSeq `NM_` accessions only when not already resolved by MANE overlap. |
 | `POST /sequence/region/human` *(GRCh38; single `GET` if 1 locus)* | **Batched (up to 50 loci/POST)** + memory cache | Fetches exact genomic reference nucleotides for intronic `+/-` splice-boundary checks and coding reference verification across all candidate isoforms in one batch call. |
 | `POST /vep/human/region` *(GRCh38 or GRCh37)* | **Batch-prefetched** (`30` variants/POST on GRCh38; `20`/POST on GRCh37) + 30 min memory cache | Used in `Genomic coordinates` mode (`4col_genomic`). Before annotating a multi-row genomic batch, the app pre-resolves uncached coordinates in chunks via `/api/vep-prefetch` (safely below Ensembl's 200-variant POST cap) so individual rows read VEP mappings from memory in `0 ms`. Heavy VEP predictor plugins (`CADD`/`AlphaMissense`/`SpliceAI`) are omitted because Franklin calculates ACMG criteria directly. |
-| `GET /vep/human/hgvs/{notation}` *(GRCh38 or GRCh37)* | Single (or bounded concurrency of 3 for fallback candidates) + 30 min memory cache | Used only when HGVS-to-VCF coordinate mapping is required (e.g. variant not found in ClinVar and forwarded to Franklin, or transcript consequence disambiguation in `HGVS.p`/`2-col` fallback). |
+| `GET /vep/human/hgvs/{notation}` *(GRCh38 or GRCh37)* | Single (or bounded concurrency of 3 for fallback candidates) + 30 min memory cache | Used only when HGVS-to-VCF coordinate mapping is required (e.g. variant not found in ClinVar and forwarded to Franklin, or transcript consequence disambiguation in `HGVS.p`/`2-col` fallback). On GRCh37, if a newer RefSeq version (e.g. `.3`) is not indexed in legacy GRCh37 VEP, automatically tries the versionless RefSeq base (`NM_XXXXXX`) with `&refseq=1`. |
+| `GET /map/human/GRCh38/{chr}:{start}..{end}:1/GRCh37` *(GRCh38)* | Single fallback (when `GRCh37` is selected and a newer RefSeq transcript is absent in GRCh37 VEP) | Official Ensembl coordinate liftover from verified GRCh38 coordinates to GRCh37 (`hg19`), followed by an exact reference-base check against `grch37.rest.ensembl.org/sequence/region/human` before accepting the lifted-over coordinates. |
 
 #### Franklin by Genoox (`https://franklin.genoox.com/api/classify`)
 
 | Endpoint & method | Execution mode | When it is called & optimization strategy |
 |---|---|---|
-| `POST /api/classify` | Single JSON payload (`chrom`, `pos`, `ref`, `alt`, `hg19`/`hg38`, optional `NM_` transcript) | Called **exclusively when a variant is not found in ClinVar** and has valid mapped VCF genomic coordinates. Imports Franklin's official ACMG classification, score, and triggered criteria. Uses **smart fail-fast**: only retries without the `NM_` transcript when Franklin cleanly rejects the specific transcript version (never repeats a 10 s wait after a network timeout or `429`/`5xx`). |
+| `POST /api/classify` | Single JSON payload (`chrom`, `pos`, `ref`, `alt`, `hg19`/`hg38`, optional `NM_` transcript) | Called **exclusively when a variant is not found in ClinVar** and has valid mapped VCF genomic coordinates. Imports Franklin's official ACMG classification, score, and triggered criteria. Always binds `reference_version` strictly to the actual assembly of the mapped coordinates (`vep.genomeBuild`) and verifies locus concordance on the response before accepting any verdict. Uses **smart fail-fast**: only retries without the `NM_` transcript when Franklin cleanly rejects the specific transcript version. |
 
-### 2. Per-server rate-limit & timeout safeguards
+### 2. Genome assembly integrity & Franklin locus concordance safeguard
+
+Because **ClinVar** queries in HGVS modes always prioritize the mapped **Gene + Transcript + `HGVS.c`**, ClinVar classifications are inherently immune to genome assembly shifts (`GRCh37/hg19` vs. `GRCh38/hg38`).
+
+**Franklin's API**, however, requires explicit genomic coordinates (`chrom`, `pos`, `ref`, `alt`, `hg19`/`hg38`). If coordinates from `GRCh38` were ever sent with the `hg19` label (for example, when a newer RefSeq transcript does not exist in legacy GRCh37), ~75% of SNVs would fail with a reference-base mismatch error (`HTTP 500`), while **~25% of SNVs could by pure chance share the same reference nucleotide at the shifted `hg19` position**—causing Franklin to classify an unintended intergenic or unrelated-gene locus.
+
+To eliminate this failure mode completely, SNV Re-Class enforces a **4-layer assembly & locus integrity safeguard**:
+
+1. **Strict assembly binding**: Franklin always receives the exact assembly tag (`hg19` or `hg38`) belonging to the genomic coordinates actually extracted (`vep.genomeBuild`); `GRCh38` coordinates are never labeled or submitted as `hg19` (or vice versa).
+2. **RefSeq base + reference-verified GRCh38→GRCh37 liftover**: When `GRCh37 (hg19)` is selected and a newer RefSeq transcript version cannot be mapped directly in legacy GRCh37 VEP, the server retries the versionless RefSeq base (`NM_XXXXXX`) on GRCh37 and, if still unavailable, performs an official Ensembl `GRCh38 → GRCh37` liftover (`/map/human/GRCh38/.../GRCh37`) verified against the exact `hg19` genomic reference sequence. Only if liftover cannot be verified does it query Franklin explicitly as `hg38` (never mislabeled as `hg19`).
+3. **Post-response Franklin locus concordance check**: Before accepting any classification returned by Franklin for a known HGNC gene, the server verifies that Franklin's returned `gene`, base RefSeq `transcript`, or `c_dot` matches the queried variant. Any classification coming from an intergenic or unrelated locus is automatically rejected.
+4. **No caching of failed/rejected Franklin calls**: Only verified Franklin classifications are persisted in cache; unavailable or rejected responses are never cached.
+
+### 3. Per-server rate-limit & timeout safeguards
 
 All outbound calls pass through server-side slot pacers (decoupled from network round-trip latency so in-flight responses can overlap safely) and bounded semaphores so concurrent workers never exceed provider quotas:
 

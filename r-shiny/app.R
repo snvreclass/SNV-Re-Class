@@ -129,14 +129,74 @@ normalize_protein <- function(p_raw) {
 
 protein_match <- function(p_cand, p_target) {
   if (!nzchar(p_cand) || !nzchar(p_target)) return(FALSE)
-  norm_key <- function(s) {
-    k <- tolower(sub("^p\\.", "", normalize_protein(s)))
-    k <- str_replace_all(k, "\\*", "ter")
-    k
+  aa1_to_aa3 <- c(
+    A = "ala", B = "asx", R = "arg", N = "asn", D = "asp", C = "cys", Q = "gln",
+    E = "glu", G = "gly", H = "his", I = "ile", J = "xle", L = "leu", K = "lys",
+    M = "met", F = "phe", P = "pro", S = "ser", T = "thr", W = "trp", Y = "tyr",
+    V = "val", U = "sec", O = "pyl", Z = "glx", "*" = "ter", X = "ter"
+  )
+  norm_aa <- function(tok) {
+    tok <- str_trim(tok %||% "")
+    if (!nzchar(tok)) return("")
+    if (tok %in% c("=", "?")) return(tok)
+    if (nchar(tok) == 1L) {
+      u <- toupper(tok)
+      if (u %in% names(aa1_to_aa3)) return(unname(aa1_to_aa3[[u]]))
+      return("")
+    }
+    low <- tolower(tok)
+    if (low %in% c("stop", "ter*", "*ter", "stop*", "*stop", "x*", "*x")) return("ter")
+    if (low %in% unname(aa1_to_aa3)) return(low)
+    ""
   }
-  k1 <- norm_key(p_cand)
-  k2 <- norm_key(p_target)
-  identical(k1, k2) || identical(str_replace(k1, "fs.*$", "fs"), str_replace(k2, "fs.*$", "fs"))
+  is_no_prot <- function(s) {
+    b <- tolower(sub("^p\\.", "", normalize_protein(s)))
+    str_detect(b, "^(==?0\\??|0\\??|=|\\?|-|~|\\.|none|n/?a|null|splic(e|ing).*|intron.*|no[_-]?(protein|change))$")
+  }
+  if (is_no_prot(p_cand) && is_no_prot(p_target)) return(TRUE)
+  parse_fs <- function(body) {
+    m <- str_match(body, regex("^([A-Za-z*]{1,4})(\\d+)(?:_([A-Za-z*]{1,4})(\\d+))?(?:delins|del)?([A-Za-z*]{1,4})?_?fs(?:(?:\\*|ter|stop|x)+(\\d+|\\?)?|(\\d+|\\?))?$", ignore_case = TRUE))
+    if (is.na(m[1, 1])) return(NULL)
+    ref_aa <- norm_aa(m[1, 2])
+    if (!nzchar(ref_aa)) return(NULL)
+    alt_aa <- if (!is.na(m[1, 6]) && nzchar(m[1, 6])) norm_aa(m[1, 6]) else ""
+    if (!is.na(m[1, 6]) && nzchar(m[1, 6]) && !nzchar(alt_aa)) return(NULL)
+    dist <- if (!is.na(m[1, 7])) m[1, 7] else if (!is.na(m[1, 8])) m[1, 8] else ""
+    list(ref = ref_aa, pos = m[1, 3], alt = alt_aa, dist = dist)
+  }
+  parse_sub <- function(body) {
+    m <- str_match(body, regex("^([A-Za-z*]{1,4})(\\d+)>?([A-Za-z*=?]{1,5})$", ignore_case = TRUE))
+    if (is.na(m[1, 1])) return(NULL)
+    ref_aa <- norm_aa(m[1, 2])
+    alt_aa <- norm_aa(m[1, 4])
+    if (!nzchar(ref_aa) || !nzchar(alt_aa)) return(NULL)
+    list(ref = ref_aa, pos = m[1, 3], alt = alt_aa)
+  }
+  b1 <- sub("^p\\.", "", normalize_protein(p_cand))
+  b2 <- sub("^p\\.", "", normalize_protein(p_target))
+  fs1 <- parse_fs(b1); fs2 <- parse_fs(b2)
+  if (!is.null(fs1) && !is.null(fs2)) {
+    if (!identical(fs1$ref, fs2$ref) || !identical(fs1$pos, fs2$pos)) return(FALSE)
+    if (nzchar(fs1$alt) && nzchar(fs2$alt) && !identical(fs1$alt, fs2$alt)) return(FALSE)
+    if (str_detect(fs1$dist, "^\\d+$") && str_detect(fs2$dist, "^\\d+$") && !identical(fs1$dist, fs2$dist)) return(FALSE)
+    return(TRUE)
+  }
+  sub1 <- parse_sub(b1); sub2 <- parse_sub(b2)
+  if (!is.null(sub1) && !is.null(sub2)) {
+    if (identical(sub1$ref, sub2$ref) && identical(sub1$pos, sub2$pos)) {
+      if (identical(sub1$alt, sub2$alt)) return(TRUE)
+      if ((sub1$alt == "=" || sub1$alt == sub1$ref) && (sub2$alt == "=" || sub2$alt == sub2$ref)) return(TRUE)
+    }
+  }
+  if (!is.null(fs1) && !is.null(sub2) && identical(sub2$alt, "ter") && identical(fs1$ref, sub2$ref) && identical(fs1$pos, sub2$pos)) {
+    if ((identical(fs1$alt, "ter") && (!nzchar(fs1$dist) || fs1$dist == "1")) || (!nzchar(fs1$alt) && fs1$dist == "1")) return(TRUE)
+  }
+  if (!is.null(fs2) && !is.null(sub1) && identical(sub1$alt, "ter") && identical(fs2$ref, sub1$ref) && identical(fs2$pos, sub1$pos)) {
+    if ((identical(fs2$alt, "ter") && (!nzchar(fs2$dist) || fs2$dist == "1")) || (!nzchar(fs2$alt) && fs2$dist == "1")) return(TRUE)
+  }
+  k1 <- str_replace_all(tolower(b1), "\\*", "ter")
+  k2 <- str_replace_all(tolower(b2), "\\*", "ter")
+  identical(k1, k2)
 }
 
 resolve_transcript_by_protein <- function(gene, hgvs_c, hgvs_p, delay_sec) {

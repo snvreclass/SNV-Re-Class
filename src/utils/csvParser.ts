@@ -404,8 +404,8 @@ export function isValidHgvsSyntax(raw: string): boolean {
     clean = clean.slice(colonIdx + 1);
   }
 
-  // Strip optional trailing protein change in parentheses (e.g. c.5095C>T(p.Arg1699Trp))
-  clean = clean.replace(/\(p\.[^)]+\)$/i, '');
+  // Strip optional trailing protein change in parentheses (e.g. c.5095C>T(p.Arg1699Trp), c.5095C>T(p.(R1699W)))
+  clean = clean.replace(/(?:\(p\.\([^)]+\)\)|\(p\.[^)]+\))$/i, '');
 
   // Normalize optional colon between position and nucleotide change (e.g. c.3292-1:G>T -> c.3292-1G>T)
   clean = clean.replace(/^((?:[cnmgr]\.)?\*?-?\d+(?:[+~-]\d+)?):([ACGTU]+>[ACGTU]+|del|dup|ins|inv)/i, '$1$2');
@@ -666,8 +666,59 @@ export function looksLikeTranscriptAccession(raw: string): boolean {
   return /^(NM_|NR_|XM_|XR_|ENST|LRG_)\d+/i.test(raw.trim());
 }
 
-function looksLikeProteinChange(raw: string): boolean {
-  return /^p\./i.test(raw.trim());
+export function looksLikeProteinChange(raw: string): boolean {
+  let clean = raw
+    .trim()
+    .replace(/[−–—]/g, '-')
+    .replace(/\s+/g, '');
+  if (!clean) return false;
+  while (
+    (clean.startsWith('(') && clean.endsWith(')')) ||
+    (clean.startsWith('[') && clean.endsWith(']'))
+  ) {
+    clean = clean.slice(1, -1);
+  }
+  const colonIdx = clean.lastIndexOf(':');
+  if (colonIdx > 0 && /^(NP_|ENSP)/i.test(clean)) {
+    clean = clean.slice(colonIdx + 1);
+  }
+  if (/^p\./i.test(clean)) return true;
+
+  // Exclude c./g./n./m./r. HGVS, transcripts, genomic coords, and rsIDs
+  if (/^(?:[cgnmr]\.|NM_|NR_|XM_|XR_|ENST|LRG_|NC_|chr|VCV|rs\d)/i.test(clean)) {
+    return false;
+  }
+
+  // Match 1-letter or 3-letter amino acid protein notations without "p." prefix:
+  // missense (R1699W, Arg1699Trp), nonsense (Q163*, Q163X, Gln163Ter, Gln163Stop),
+  // frameshift (S1982fs, Ser1982fs, S1982Rfs*22, Ser1982ArgfsTer22, S1982_L1983delinsRfs*22),
+  // stop/start ext (*123Qext*15, Ter123GlnextTer15, Met1ext-5), synonymous (T854=, Thr854=),
+  // start-loss (M1?, Met1?), and inframe del/dup/ins/delins (F508del, Phe508del, D589_S696dup)
+  const aa3 =
+    '(?:Ala|Arg|Asn|Asp|Cys|Gln|Glu|Gly|His|Ile|Leu|Lys|Met|Phe|Pro|Ser|Thr|Trp|Tyr|Val|Sec|Pyl|Asx|Glx|Xle|Ter|Stop)';
+  const aa1 = '[ARNDCEQGHILKMFPSTWYVUOBZX*]';
+  const aaToken = `(?:${aa3}|${aa1})`;
+
+  const patterns = [
+    // Missense, nonsense, synonymous, start-loss (1-letter or 3-letter, optional '>')
+    new RegExp(`^${aaToken}\\d+>?(${aaToken}|[=?])$`, 'i'),
+    // Frameshift (single or range, short or long, 1-letter or 3-letter)
+    new RegExp(
+      `^${aaToken}\\d+(?:_${aaToken}\\d+)?(?:delins|del)?(?:${aaToken})?_?fs(?:(?:\\*|ter|stop|x)+(?:\\d+|\\?)?|\\d+|\\?)?$`,
+      'i'
+    ),
+    // Legacy frameshift without 'fs' (e.g. S1982R*22, Ser1982ArgTer22)
+    new RegExp(`^${aaToken}\\d+${aaToken}(?:\\*|ter|stop|x)+(?:\\d+|\\?)$`, 'i'),
+    // Stop-loss / Start-loss extension
+    new RegExp(`^${aaToken}\\d+(?:${aaToken})?ext(?:\\*|ter|stop|x)*(?:-?\\d+|\\?)?$`, 'i'),
+    // In-frame del / dup / ins / delins (single or range, 1-letter or 3-letter)
+    new RegExp(
+      `^${aaToken}\\d+(?:_${aaToken}\\d+)?(?:delins[A-Za-z*]+|ins[A-Za-z*]+|del[A-Za-z*]*|dup[A-Za-z*]*)$`,
+      'i'
+    ),
+  ];
+
+  return patterns.some((re) => re.test(clean));
 }
 
 function detectInputModeFromMatrix(

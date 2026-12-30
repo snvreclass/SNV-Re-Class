@@ -630,7 +630,7 @@ export function isValidHgvsSyntax(raw: string): boolean {
     clean = clean.slice(colonIdx + 1);
   }
 
-  clean = clean.replace(/\(p\.[^)]+\)$/i, '');
+  clean = clean.replace(/(?:\(p\.\([^)]+\)\)|\(p\.[^)]+\))$/i, '');
   // Normalize optional colon between position and change (e.g. c.3292-1:G>T -> c.3292-1G>T)
   clean = clean.replace(/^((?:[cnmgr]\.)?\*?-?\d+(?:[+~-]\d+)?):([ACGTU]+>[ACGTU]+|del|dup|ins|inv)/i, '$1$2');
   if (/^p\./i.test(clean)) return false;
@@ -664,8 +664,8 @@ export function normalizeHgvs(raw: string): { normalized: string; isNearIntronic
     clean = clean.slice(colonIdx + 1);
   }
 
-  // Strip trailing protein annotation if pasted like "c.123G>A(p.Arg41Gln)"
-  clean = clean.replace(/\(p\.[^)]+\)$/i, '');
+  // Strip trailing protein annotation if pasted like "c.123G>A(p.Arg41Gln)" or "c.123G>A(p.(R41Q))"
+  clean = clean.replace(/(?:\(p\.\([^)]+\)\)|\(p\.[^)]+\))$/i, '');
 
   // Normalize optional colon between intronic/exonic position and nucleotide change (e.g. c.3292-1:G>T -> c.3292-1G>T)
   clean = clean.replace(/^((?:[cnmgr]\.)?\*?-?\d+(?:[+~-]\d+)?):([ACGTU]+>[ACGTU]+|del|dup|ins|inv)/i, '$1$2');
@@ -676,8 +676,8 @@ export function normalizeHgvs(raw: string): { normalized: string; isNearIntronic
     clean = clean[0].toLowerCase() + clean.slice(1);
   }
 
-  // Detect exonic +/-/~ near-intronic or splicing offsets (e.g. c.5277+1G>A, c.456-2A>G, c.100+5_100+8del)
-  const isNearIntronic = /^[cn]\.\*?-?\d+[+~-]\d+/i.test(clean);
+  // Detect exonic +/-/~ near-intronic or exon-intron boundary spanning offsets (e.g. c.5277+1G>A, c.456-2A>G, c.5277_5277+4del)
+  const isNearIntronic = /^[cn]\.(?:\*?-?\d+[+~-]\d+|[^_]+_\*?-?\d+[+~-]\d+)/i.test(clean);
   return { normalized: clean, isNearIntronic };
 }
 
@@ -795,16 +795,21 @@ const AA3_SET = new Set<string>([
   'ter',
 ]);
 
-// Detect splicing / no-protein-change HGVS.p sentinels (e.g. p.0, 0, ==0, p.==0, p.(0), p.0?, p.?, -, ~)
+// Detect splicing / no-protein-change HGVS.p sentinels (e.g. p.0, 0, ==0, p.==0, p.(0), p.0?, p.?, -, ~, ., splice, intronic)
 export function isNoProteinChangeNotation(raw?: string): boolean {
   if (!raw) return false;
   let clean = raw
     .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/%3D/gi, '=')
     .replace(/[−–—]/g, '-')
     .replace(/\s+/g, '');
   if (!clean) return false;
-  while (clean.startsWith('(') && clean.endsWith(')')) {
+  while (
+    (clean.startsWith('(') && clean.endsWith(')')) ||
+    (clean.startsWith('[') && clean.endsWith(']'))
+  ) {
     clean = clean.slice(1, -1);
   }
   const colonIdx = clean.lastIndexOf(':');
@@ -812,10 +817,21 @@ export function isNoProteinChangeNotation(raw?: string): boolean {
     clean = clean.slice(colonIdx + 1);
   }
   clean = clean.replace(/^p\./i, '');
-  while (clean.startsWith('(') && clean.endsWith(')')) {
+  while (
+    (clean.startsWith('(') && clean.endsWith(')')) ||
+    (clean.startsWith('[') && clean.endsWith(']'))
+  ) {
     clean = clean.slice(1, -1);
   }
-  return /^(?:==?0\??|0\??|=|\?|-|~|none|n\/?a|null|splic(?:e|ing)|noprotein)$/i.test(clean);
+  return /^(?:==?0\??|0\??|=|\?|-|~|\.|none|n\/?a|null|splic(?:e|ing)(?:[_-]?(?:site|donor|acceptor|region|variant))?|intron(?:ic|ica|ico)?|no[_-]?protein|no[_-]?change|sincambio|unknown|desconocid[oa])$/i.test(
+    clean
+  );
+}
+
+// Detect any intronic HGVS.c/n notation (coding intronic, exon-intron spanning, or UTR intronic like c.-12+1G>A)
+export function isAnyIntronicHgvs(hgvsC?: string): boolean {
+  if (!hgvsC) return false;
+  return /^[cn]\.(?:\*?-?\d+[+~-]\d+|[^_]+_\*?-?\d+[+~-]\d+)/i.test(hgvsC.trim());
 }
 
 // Detect 3' UTR variants (HGVS.c containing "*", e.g. c.*141C>T)
@@ -824,10 +840,15 @@ export function isThreePrimeUtrHgvs(hgvsC?: string): boolean {
   return /\*/.test(hgvsC.trim());
 }
 
-// Exclude indels, duplications, insertions, delins, and frameshifts from the linear 3n/3n-1/3n-2 arithmetic filter
+// Exclude indels, duplications, insertions, delins, and frameshifts (including legacy no-'fs' frameshifts) from the linear 3n/3n-1/3n-2 arithmetic filter
 function shouldBypassArithmeticCodonCheck(hgvsC: string, proteinP: string): boolean {
   if (/(?:delins|del|dup|ins)/i.test(hgvsC || '')) return true;
-  if (/fs/i.test(proteinP || '')) return true;
+  if (/(?:fs|delins|del|dup|ins)/i.test(proteinP || '')) return true;
+  const normP = normalizeProteinChange(proteinP);
+  if (normP) {
+    const body = normP.slice(2).replace(/^\((.+)\)$/, '$1');
+    if (parseFrameshift(body) !== null) return true;
+  }
   return false;
 }
 
@@ -909,7 +930,17 @@ function normalizeSingleAa(token: string): string {
     return AA1_TO_AA3[clean.toUpperCase()] || '';
   }
   const low = clean.toLowerCase();
-  if (low === 'stop') return 'ter';
+  if (
+    low === 'stop' ||
+    low === 'ter*' ||
+    low === '*ter' ||
+    low === 'stop*' ||
+    low === '*stop' ||
+    low === 'x*' ||
+    low === '*x'
+  ) {
+    return 'ter';
+  }
   return AA3_SET.has(low) ? low : '';
 }
 
@@ -921,16 +952,20 @@ export function normalizeProteinChange(raw?: string): string {
     .replace(/[−–—]/g, '-')
     .replace(/\s+/g, '');
   if (!clean) return '';
-  // Strip surrounding parentheses like (p.Arg1699Trp) or (p.(Arg1699Trp))
-  while (clean.startsWith('(') && clean.endsWith(')')) {
+  // Strip surrounding parentheses/brackets like (p.Arg1699Trp), (p.(Arg1699Trp)), [p.R1699W]
+  while (
+    (clean.startsWith('(') && clean.endsWith(')')) ||
+    (clean.startsWith('[') && clean.endsWith(']'))
+  ) {
     clean = clean.slice(1, -1);
   }
-  // Strip NP_ / ENSP prefix if pasted like NP_009225.1:p.Arg1699Trp
+  // Strip NP_ / ENSP prefix if pasted like NP_009225.1:p.Arg1699Trp or NP_009225.1:p.(R1699W)
   const colonIdx = clean.lastIndexOf(':');
   if (colonIdx > 0 && /^(NP_|ENSP)/i.test(clean)) {
     clean = clean.slice(colonIdx + 1);
   }
-  // Normalize p.(Arg1699Trp) -> p.Arg1699Trp
+  // Normalize p.(Arg1699Trp) / p.[(Arg1699Trp)] -> p.Arg1699Trp
+  clean = clean.replace(/^p\.\[(.+)\]$/i, 'p.$1');
   clean = clean.replace(/^p\.\((.+)\)$/i, 'p.$1');
   if (!/^p\./i.test(clean)) {
     clean = `p.${clean}`;
@@ -943,36 +978,44 @@ export function normalizeProteinChange(raw?: string): string {
 interface ParsedFrameshift {
   refAa: string;
   pos: string;
+  endRefAa?: string; // Optional end residue for range frameshifts like p.S1982_L1983fs / p.Ser1982_Leu1983delinsArgfsTer22
+  endPos?: string;
   altAa: string; // '' if omitted (RefSeq/ClinVar short form p.Ser1982fs or p.S1982fs)
   terDist: string; // '' if omitted, '?' if unknown termination (fs*? / fsTer?), or digits ('22')
 }
 
 function parseFrameshift(body: string): ParsedFrameshift | null {
-  // Matches RefSeq, NCBI ClinVar, Ensembl VEP, and legacy clinical frameshift notations:
+  // Matches RefSeq, NCBI ClinVar, Ensembl VEP, and legacy clinical frameshift notations (both 1-letter and 3-letter AA):
   // Long forms:  Ser1982ArgfsTer22, Ser1982Argfs*22, Ser1982ArgfsX22, Ser1982ArgfsStop22, Ser1982Argfs22,
   //              Ser1982Argfs*?, Ser1982ArgfsTer?, Ser1982Argfs, S1982Rfs*22, S1982RfsTer22, S1982RfsX22,
-  //              S1982Rfs22, S1982Rfs, Glu1829TerfsTer1, E1829*fs*1, Glu1829Terfs
+  //              S1982Rfs22, S1982Rfs, Glu1829TerfsTer1, E1829*fs*1, Glu1829Terfs, S1982R_fs*22, S1982RfsTer*22
   // Short forms: Ser1982fs (NCBI ClinVar standard!), S1982fs, Ser1982fs*22, Ser1982fsTer22, Ser1982fsX22,
-  //              Ser1982fsStop22, Ser1982fs22, Ser1982fs*?, S1982fs*22
+  //              Ser1982fsStop22, Ser1982fs22, Ser1982fs*?, S1982_fs
+  // Range/delins forms: S1982_L1983fs, Ser1982_Leu1983fs*22, S1982_L1983delinsRfs*22, Ser1982_Leu1983delinsArgfsTer22,
+  //                     S1982delinsRfs*22, Ser1982delfs*22
   const m = body.match(
-    /^([A-Za-z*]{1,4})(\d+)([A-Za-z*]{1,4})?fs(?:(?:\*|ter|stop|x)(\d+|\?)?|(\d+|\?))?$/i
+    /^([A-Za-z*]{1,4})(\d+)(?:_([A-Za-z*]{1,4})(\d+))?(?:delins|del)?([A-Za-z*]{1,4})?_?fs(?:(?:\*|ter|stop|x)+(\d+|\?)?|(\d+|\?))?$/i
   );
   if (m) {
     const refAa = normalizeSingleAa(m[1]);
     if (!refAa) return null;
-    const altAa = m[3] ? normalizeSingleAa(m[3]) : '';
-    if (m[3] && !altAa) return null;
+    const endRefAa = m[3] ? normalizeSingleAa(m[3]) : undefined;
+    if (m[3] && !endRefAa) return null;
+    const altAa = m[5] ? normalizeSingleAa(m[5]) : '';
+    if (m[5] && !altAa) return null;
     return {
       refAa,
       pos: m[2],
+      endRefAa,
+      endPos: m[4] || undefined,
       altAa,
-      terDist: m[4] || m[5] || '',
+      terDist: m[6] || m[7] || '',
     };
   }
 
   // Rare legacy frameshift omitting 'fs' when alt AA + stop + explicit distance are present (e.g. S1982R*22, Ser1982ArgTer22)
   const legacyNoFs = body.match(
-    /^([A-Za-z*]{1,4})(\d+)([A-Za-z]{1,4})(?:\*|ter|stop|x)(\d+|\?)$/i
+    /^([A-Za-z*]{1,4})(\d+)([A-Za-z]{1,4})(?:\*|ter|stop|x)+(\d+|\?)$/i
   );
   if (legacyNoFs) {
     const refAa = normalizeSingleAa(legacyNoFs[1]);
@@ -990,6 +1033,31 @@ function parseFrameshift(body: string): ParsedFrameshift | null {
   return null;
 }
 
+interface ParsedExtension {
+  refAa: string;
+  pos: string;
+  altAa: string; // '' if omitted (e.g. Met1ext-5 or Ter123ext*15)
+  dist: string; // '' if omitted, '?' if unknown, or signed/unsigned digits ('15', '-5')
+}
+
+function parseExtension(body: string): ParsedExtension | null {
+  // Stop-loss / Start-loss extension in 1-letter or 3-letter AA:
+  // *123Qext*15, Ter123GlnextTer15, Stop123GlnextStop15, X123Qext*?, Ter123ext*15, *123Qext, Met1ext-5, M1ext-5
+  const extMatch = body.match(
+    /^([A-Za-z*]{1,4})(\d+)([A-Za-z*]{1,4})?ext(?:\*|ter|stop|x)*(-?\d+|\?)?$/i
+  );
+  if (!extMatch) return null;
+  const refAa = normalizeSingleAa(extMatch[1]);
+  const altAa = extMatch[3] ? normalizeSingleAa(extMatch[3]) : '';
+  if (!refAa || (extMatch[3] && !altAa)) return null;
+  return {
+    refAa,
+    pos: extMatch[2],
+    altAa,
+    dist: extMatch[4] || '',
+  };
+}
+
 interface ParsedSubstitution {
   refAa: string;
   pos: string;
@@ -997,10 +1065,10 @@ interface ParsedSubstitution {
 }
 
 function parseSingleSubstitution(body: string): ParsedSubstitution | null {
-  // Single-residue substitution / nonsense / synonymous / start-loss:
-  // Arg1699Trp, R1699W, Arg1699*, R1699*, R1699X, R1699Ter, R1699Stop, Arg1699Stop, Arg1699X,
+  // Single-residue substitution / nonsense / synonymous / start-loss (1-letter or 3-letter AA):
+  // Arg1699Trp, R1699W, R1699>W, Arg1699*, R1699*, R1699X, R1699Ter, R1699Stop, Arg1699Stop, Arg1699X,
   // Thr854=, T854=, T854T, Met1?, M1?
-  const m = body.match(/^([A-Za-z*]{1,4})(\d+)([A-Za-z*=?]{1,4})$/);
+  const m = body.match(/^([A-Za-z*]{1,4})(\d+)>?([A-Za-z*=?]{1,5})$/);
   if (!m) return null;
   const refAa = normalizeSingleAa(m[1]);
   const altAa = normalizeSingleAa(m[3]);
@@ -1030,17 +1098,18 @@ function buildProteinCanonicalKeys(raw: string): Set<string> {
     return keys;
   }
 
-  // 1. Frameshift (RefSeq / ClinVar / VEP / legacy: 1-letter, 3-letter, short/long, */Ter/X/Stop)
+  // 1. Frameshift (RefSeq / ClinVar / VEP / legacy: 1-letter, 3-letter, short/long, range/delins, */Ter/X/Stop)
   const fs = parseFrameshift(body);
   if (fs) {
+    const locus = fs.endRefAa && fs.endPos ? `${fs.refAa}${fs.pos}_${fs.endRefAa}${fs.endPos}` : `${fs.refAa}${fs.pos}`;
     if (fs.altAa && fs.terDist) {
-      keys.add(`${fs.refAa}${fs.pos}${fs.altAa}fster${fs.terDist}`);
+      keys.add(`${locus}${fs.altAa}fster${fs.terDist}`);
     } else if (fs.altAa) {
-      keys.add(`${fs.refAa}${fs.pos}${fs.altAa}fs`);
+      keys.add(`${locus}${fs.altAa}fs`);
     } else if (fs.terDist) {
-      keys.add(`${fs.refAa}${fs.pos}fster${fs.terDist}`);
+      keys.add(`${locus}fster${fs.terDist}`);
     } else {
-      keys.add(`${fs.refAa}${fs.pos}fs`);
+      keys.add(`${locus}fs`);
     }
     // Immediate-stop frameshift (HGVS/RefSeq reports distance-1 frameshifts as nonsense p.XxxNNTer / p.XxxNN*)
     if (fs.altAa === 'ter' && (!fs.terDist || fs.terDist === '1')) {
@@ -1052,20 +1121,14 @@ function buildProteinCanonicalKeys(raw: string): Set<string> {
   }
 
   // 2. Stop-loss / Start-loss extension: e.g. *123Qext*15, Ter123GlnextTer15, Stop123GlnextStop15, X123Qext*?, Ter123ext*15, Met1ext-5
-  const extMatch = body.match(
-    /^([A-Za-z*]{1,4})(\d+)([A-Za-z*]{1,4})?ext(?:\*|ter|stop|x)?(-?\d+|\?)?$/i
-  );
-  if (extMatch) {
-    const a1 = normalizeSingleAa(extMatch[1]);
-    const a2 = extMatch[3] ? normalizeSingleAa(extMatch[3]) : '';
-    if (a1 && (!extMatch[3] || a2)) {
-      const dist = extMatch[4] || '';
-      keys.add(`${a1}${extMatch[2]}${a2}ext${dist}`);
-      if (dist) keys.add(`${a1}${extMatch[2]}${a2}extter${dist}`);
-      if (a1 === 'ter' && a2) {
-        keys.add(`${a1}${extMatch[2]}${a2}`);
-      }
+  const ext = parseExtension(body);
+  if (ext) {
+    keys.add(`${ext.refAa}${ext.pos}${ext.altAa}ext${ext.dist}`);
+    if (ext.dist) keys.add(`${ext.refAa}${ext.pos}${ext.altAa}extter${ext.dist}`);
+    if (ext.refAa === 'ter' && ext.altAa) {
+      keys.add(`${ext.refAa}${ext.pos}${ext.altAa}`);
     }
+    return keys;
   }
 
   // 3. Single-residue substitution / nonsense / synonymous / start-loss
@@ -1129,7 +1192,72 @@ function buildProteinCanonicalKeys(raw: string): Set<string> {
   return keys;
 }
 
-function proteinChangesMatch(candidateP: string, targetP: string): boolean {
+// Produce a single canonical lowercase 3-letter cache key component so 1-letter and 3-letter AA inputs share cache hits
+export function canonicalizeProteinForCacheKey(raw?: string): string {
+  const norm = normalizeProteinChange(raw);
+  if (!norm) return '';
+  if (isNoProteinChangeNotation(norm)) return 'NO_PROTEIN';
+  const body = norm.slice(2).replace(/^\((.+)\)$/, '$1');
+
+  const fs = parseFrameshift(body);
+  if (fs) {
+    const locus = fs.endRefAa && fs.endPos ? `${fs.refAa}${fs.pos}_${fs.endRefAa}${fs.endPos}` : `${fs.refAa}${fs.pos}`;
+    const dist = fs.terDist ? `ter${fs.terDist}` : '';
+    return `p.${locus}${fs.altAa}fs${dist}`;
+  }
+
+  const ext = parseExtension(body);
+  if (ext) {
+    return `p.${ext.refAa}${ext.pos}${ext.altAa}ext${ext.dist}`;
+  }
+
+  const sub = parseSingleSubstitution(body);
+  if (sub) {
+    if (sub.altAa === '=' || sub.refAa === sub.altAa) {
+      return `p.${sub.refAa}${sub.pos}=`;
+    }
+    return `p.${sub.refAa}${sub.pos}${sub.altAa}`;
+  }
+
+  const delinsMatch = body.match(
+    /^([A-Za-z*]{1,4})(\d+)(?:_([A-Za-z*]{1,4})(\d+))?delins([A-Za-z*]+)$/i
+  );
+  if (delinsMatch) {
+    const a1 = normalizeSingleAa(delinsMatch[1]);
+    const a2 = delinsMatch[3] ? normalizeSingleAa(delinsMatch[3]) : '';
+    const insSeqs = expandAaSequenceTo3Letter(delinsMatch[5]);
+    if (a1 && (!delinsMatch[3] || a2) && insSeqs.length > 0) {
+      const locus = a2 ? `${a1}${delinsMatch[2]}_${a2}${delinsMatch[4]}` : `${a1}${delinsMatch[2]}`;
+      return `p.${locus}delins${insSeqs[0]}`;
+    }
+  }
+
+  const insMatch = body.match(/^([A-Za-z*]{1,4})(\d+)_([A-Za-z*]{1,4})(\d+)ins([A-Za-z*]+)$/i);
+  if (insMatch) {
+    const a1 = normalizeSingleAa(insMatch[1]);
+    const a2 = normalizeSingleAa(insMatch[3]);
+    const insSeqs = expandAaSequenceTo3Letter(insMatch[5]);
+    if (a1 && a2 && insSeqs.length > 0) {
+      return `p.${a1}${insMatch[2]}_${a2}${insMatch[4]}ins${insSeqs[0]}`;
+    }
+  }
+
+  const delDupMatch = body.match(
+    /^([A-Za-z*]{1,4})(\d+)(?:_([A-Za-z*]{1,4})(\d+))?(del|dup)[A-Za-z*]*$/i
+  );
+  if (delDupMatch) {
+    const a1 = normalizeSingleAa(delDupMatch[1]);
+    const a2 = delDupMatch[3] ? normalizeSingleAa(delDupMatch[3]) : '';
+    if (a1 && (!delDupMatch[3] || a2)) {
+      const locus = a2 ? `${a1}${delDupMatch[2]}_${a2}${delDupMatch[4]}` : `${a1}${delDupMatch[2]}`;
+      return `p.${locus}${delDupMatch[5].toLowerCase()}`;
+    }
+  }
+
+  return norm.toLowerCase();
+}
+
+export function proteinChangesMatch(candidateP: string, targetP: string): boolean {
   if (!candidateP || !targetP) return false;
 
   if (isNoProteinChangeNotation(candidateP) && isNoProteinChangeNotation(targetP)) {
@@ -1143,16 +1271,36 @@ function proteinChangesMatch(candidateP: string, targetP: string): boolean {
   const bodyCand = normCand.slice(2).replace(/^\((.+)\)$/, '$1');
   const bodyTarget = normTarget.slice(2).replace(/^\((.+)\)$/, '$1');
 
-  // Smart frameshift comparison: supports RefSeq/VEP long forms (p.Ser1982ArgfsTer22, p.S1982Rfs*22, p.S1982RfsX22, p.Ser1982Argfs*?)
-  // and NCBI ClinVar short forms (p.Ser1982fs, p.S1982fs), while rejecting conflicting alt AAs or conflicting numeric Ter distances
+  // Smart frameshift comparison: supports RefSeq/VEP long forms (p.Ser1982ArgfsTer22, p.S1982Rfs*22, p.S1982RfsX22, p.Ser1982Argfs*?),
+  // range/delins frameshifts (p.S1982_L1983delinsRfs*22, p.Ser1982_Leu1983fs), and NCBI ClinVar short forms (p.Ser1982fs, p.S1982fs),
+  // while rejecting conflicting alt AAs or conflicting numeric Ter distances
   const fsCand = parseFrameshift(bodyCand);
   const fsTarget = parseFrameshift(bodyTarget);
   if (fsCand && fsTarget) {
     if (fsCand.refAa !== fsTarget.refAa || fsCand.pos !== fsTarget.pos) return false;
+    if (
+      fsCand.endPos &&
+      fsTarget.endPos &&
+      (fsCand.endPos !== fsTarget.endPos || fsCand.endRefAa !== fsTarget.endRefAa)
+    ) {
+      return false;
+    }
     if (fsCand.altAa && fsTarget.altAa && fsCand.altAa !== fsTarget.altAa) return false;
     const bothNumericDist =
       /^\d+$/.test(fsCand.terDist) && /^\d+$/.test(fsTarget.terDist);
     if (bothNumericDist && fsCand.terDist !== fsTarget.terDist) return false;
+    return true;
+  }
+
+  // Smart stop-loss / start-loss extension comparison across 1-letter & 3-letter AA and known/unknown distances
+  const extCand = parseExtension(bodyCand);
+  const extTarget = parseExtension(bodyTarget);
+  if (extCand && extTarget) {
+    if (extCand.refAa !== extTarget.refAa || extCand.pos !== extTarget.pos) return false;
+    if (extCand.altAa && extTarget.altAa && extCand.altAa !== extTarget.altAa) return false;
+    const bothNumericExtDist =
+      /^-?\d+$/.test(extCand.dist) && /^-?\d+$/.test(extTarget.dist);
+    if (bothNumericExtDist && extCand.dist !== extTarget.dist) return false;
     return true;
   }
 
@@ -1209,13 +1357,16 @@ function extractRefSeqFromText(text: string): string {
 }
 
 function extractProteinFromClinVarTitle(text: string): string {
-  // Handle double parentheses first, e.g. "(p.(Arg1699Trp))"
+  // Handle double parentheses first, e.g. "(p.(Arg1699Trp))" or "(p.(R1699W))"
   const nested = text.match(/\(p\.\(([^)]+)\)\)/i);
   if (nested) return `p.${nested[1]}`;
   const m = text.match(/\(p\.([^)]+)\)/i);
   if (m) return `p.${m[1]}`;
+  // Handle predicted notation without outer parens, e.g. "NP_009225.1:p.(Ser1982ArgfsTer22)"
+  const predicted = text.match(/(?:^|[\s(:])p\.\(([^)]+)\)/i);
+  if (predicted) return `p.${predicted[1]}`;
   // Avoid trailing \b so stop (*), synonymous (=), and unknown (?) at the end of HGVS.p are never truncated
-  const m2 = text.match(/(?:^|[\s(:])(p\.[A-Za-z0-9_*=?-]+)(?=$|[\s,;)])/);
+  const m2 = text.match(/(?:^|[\s(:])(p\.[A-Za-z0-9_*=?-]+)(?=$|[\s,;)])/i);
   return m2 ? m2[1] : '';
 }
 
@@ -1323,19 +1474,37 @@ function parseIntronicAnchor(normalizedHgvs: string): IntronicAnchor | null {
 
   // 4) Generic intronic coding offset (e.g. c.3292-1del, c.395+1_395+4del, c.3292-2_3292-1insA)
   const m = clean.match(/^c\.(\d+)([+-])(\d+)/i);
-  if (!m) return null;
-  const anchorPos = Number.parseInt(m[1], 10);
-  const offset = Number.parseInt(m[3], 10);
-  if (!Number.isFinite(anchorPos) || anchorPos <= 0 || !Number.isFinite(offset) || offset <= 0) {
-    return null;
+  if (m) {
+    const anchorPos = Number.parseInt(m[1], 10);
+    const offset = Number.parseInt(m[3], 10);
+    if (Number.isFinite(anchorPos) && anchorPos > 0 && Number.isFinite(offset) && offset > 0) {
+      return {
+        anchorPos,
+        sign: m[2] === '+' ? '+' : '-',
+        offset,
+        refAllele: '',
+        altAllele: '',
+      };
+    }
   }
-  return {
-    anchorPos,
-    sign: m[2] === '+' ? '+' : '-',
-    offset,
-    refAllele: '',
-    altAllele: '',
-  };
+
+  // 5) Exon-to-intron junction spanning range (e.g. c.5277_5277+4del, c.5270_5277+2del)
+  const spanIntoIntron = clean.match(/^c\.\d+_(\d+)([+-])(\d+)/i);
+  if (spanIntoIntron) {
+    const anchorPos = Number.parseInt(spanIntoIntron[1], 10);
+    const offset = Number.parseInt(spanIntoIntron[3], 10);
+    if (Number.isFinite(anchorPos) && anchorPos > 0 && Number.isFinite(offset) && offset > 0) {
+      return {
+        anchorPos,
+        sign: spanIntoIntron[2] === '+' ? '+' : '-',
+        offset,
+        refAllele: '',
+        altAllele: '',
+      };
+    }
+  }
+
+  return null;
 }
 
 function computeIntronicGenomicRegion(
@@ -2485,16 +2654,27 @@ async function resolveWithEnsemblVep(
     }>;
   }
 
+  const targetBase = transcript ? parseTranscriptVersion(transcript).base : '';
   const urls = [
     `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(primaryQuery)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1${refseqParam}${predictorParams}`,
   ];
-  if (transcript && !options?.strictTranscript) {
+  // On GRCh37, newer RefSeq transcript versions (e.g. NM_002180.3 -> .2 in GRCh37) may fail with the exact version suffix;
+  // try the versionless RefSeq base accession on GRCh37 before any gene-level fallback.
+  if (
+    genomeBuild === 'GRCh37' &&
+    transcript &&
+    /^N[MR]_\d+\.\d+$/i.test(transcript) &&
+    targetBase
+  ) {
     urls.push(
-      `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(`${gene}:${normalizedHgvs}`)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1${predictorParams}`
+      `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(`${targetBase}:${normalizedHgvs}`)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1&refseq=1${predictorParams}`
     );
   }
-
-  const targetBase = transcript ? parseTranscriptVersion(transcript).base : '';
+  if (transcript && !options?.strictTranscript) {
+    urls.push(
+      `${ensemblHost}/vep/human/hgvs/${encodeURIComponent(`${gene}:${normalizedHgvs}`)}?content-type=application/json&canonical=1${maneParam}&vcf_string=1${refseqParam}${predictorParams}`
+    );
+  }
 
   for (const url of urls) {
     const data = await safeJsonFetch<VepResponseItem[]>(url, includePredictors ? 26000 : 22000);
@@ -2583,6 +2763,69 @@ async function resolveWithEnsemblVep(
     return resolved;
   }
   return null;
+}
+
+// Official Ensembl GRCh38 -> GRCh37 coordinate liftover with strict GRCh37 reference-base verification.
+// Used when the user selected GRCh37 (hg19) and a newer RefSeq transcript resolved on GRCh38 does not exist in GRCh37 VEP.
+async function liftoverGrch38ToGrch37(
+  vep38: VepGenomicResolution
+): Promise<VepGenomicResolution | null> {
+  if (vep38.genomeBuild !== 'GRCh38') return null;
+  const cleanChr = String(vep38.chr).replace(/^chr/i, '').toUpperCase();
+  const ref = vep38.ref.toUpperCase();
+  const alt = vep38.alt.toUpperCase();
+  if (!cleanChr || !Number.isFinite(vep38.pos) || vep38.pos <= 0) return null;
+  if (!/^[ACGTN]+$/.test(ref) || !/^[ACGTN]+$/.test(alt)) return null;
+
+  const span = Math.max(1, ref.length);
+  const end38 = vep38.pos + span - 1;
+  const mapUrl = `${ENSEMBL_BASE}/map/human/GRCh38/${encodeURIComponent(cleanChr)}:${vep38.pos}..${end38}:1/GRCh37?content-type=application/json`;
+
+  interface EnsemblMapResp {
+    mappings?: Array<{
+      mapped?: {
+        assembly?: string;
+        coord_system?: string;
+        seq_region_name?: string;
+        start?: number;
+        end?: number;
+        strand?: number;
+      };
+    }>;
+  }
+
+  const mapData = await safeJsonFetch<EnsemblMapResp>(mapUrl, 16000);
+  const mappings = mapData?.mappings ?? [];
+  if (mappings.length !== 1) return null;
+  const mapped = mappings[0]?.mapped;
+  if (
+    !mapped ||
+    mapped.assembly !== 'GRCh37' ||
+    mapped.coord_system !== 'chromosome' ||
+    mapped.strand !== 1 ||
+    typeof mapped.start !== 'number' ||
+    typeof mapped.end !== 'number'
+  ) {
+    return null;
+  }
+  const mappedChr = String(mapped.seq_region_name || '').replace(/^chr/i, '').toUpperCase();
+  if (mappedChr !== cleanChr) return null;
+  if (mapped.end - mapped.start !== span - 1) return null;
+
+  // Verify the exact GRCh37 reference nucleotide(s) match vep38.ref before accepting lifted-over hg19 coordinates
+  const seqUrl = `${ENSEMBL_GRCH37_BASE}/sequence/region/human/${encodeURIComponent(cleanChr)}:${mapped.start}..${mapped.end}:1?content-type=application/json`;
+  const seqData = await safeJsonFetch<{ seq?: string }>(seqUrl, 16000);
+  const observedRef37 = (seqData?.seq || '').trim().toUpperCase();
+  if (!observedRef37 || observedRef37 !== ref) return null;
+
+  return {
+    ...vep38,
+    chr: cleanChr,
+    pos: mapped.start,
+    ref,
+    alt,
+    genomeBuild: 'GRCh37',
+  };
 }
 
 function classifyVerdictEn(rawEn: string): { category: VerdictCategory; labelEs: string } {
@@ -2693,18 +2936,17 @@ async function searchClinVarId(
   delayMs: number,
   vepCoords: VepGenomicResolution | null,
   useNcbiApiKey = false,
-  requestApiKey?: string
+  requestApiKey?: string,
+  coordsOnly = false
 ): Promise<{ variationId: string; summary: ClinVarSummaryRecord } | null> {
   const hgvsStripped = stripDelDupTrailingBases(normalizedHgvs);
   const transcriptBase = transcript ? transcript.split('.')[0] : '';
 
   // Build efficient, intronic-safe quoted Entrez queries (combining terms into minimal round-trips).
-  // Double quotes around HGVS prevent NCBI from interpreting '+' or '-' as boolean operators.
+  // ALWAYS query by mapped Transcript / Gene + HGVS.c FIRST (assembly-independent), using genomic coordinates
+  // ONLY as a secondary fallback when the HGVS.c query does not find a match.
   const queries: string[] = [];
-  if (vepCoords) {
-    const chrPosTag = vepCoords.genomeBuild === 'GRCh37' ? 'chrpos37' : 'chrpos38';
-    queries.push(`"${gene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[${chrPosTag}]`);
-  } else {
+  if (!coordsOnly) {
     const primaryClauses: string[] = [];
     if (transcript) {
       primaryClauses.push(`"${transcript}(${gene}):${normalizedHgvs}"`);
@@ -2719,6 +2961,10 @@ async function searchClinVarId(
     if (transcriptBase && transcriptBase !== transcript) {
       queries.push(`"${transcriptBase}" AND "${normalizedHgvs}"`);
     }
+  }
+  if (vepCoords) {
+    const chrPosTag = vepCoords.genomeBuild === 'GRCh37' ? 'chrpos37' : 'chrpos38';
+    queries.push(`"${gene}"[gene] AND ${vepCoords.chr}[chr] AND ${vepCoords.pos}[${chrPosTag}]`);
   }
 
   const seenIds = new Set<string>();
@@ -3275,7 +3521,10 @@ async function fetchFranklinClassification(
   vep: VepGenomicResolution | null,
   genomeBuild: GenomeBuild
 ): Promise<FranklinAcmgResult> {
-  const buildSuffix: 'hg19' | 'hg38' = genomeBuild === 'GRCh37' ? 'hg19' : 'hg38';
+  // Always honor vep.genomeBuild (the exact assembly from which vep.pos/ref/alt were extracted)
+  // so GRCh38 coordinates can NEVER be sent or labeled as hg19 (or vice versa).
+  const effectiveBuild: GenomeBuild = vep?.genomeBuild ?? genomeBuild;
+  const buildSuffix: 'hg19' | 'hg38' = effectiveBuild === 'GRCh37' ? 'hg19' : 'hg38';
   const hasValidVcfAlleles = Boolean(
     vep && /^[ACGTN]+$/i.test(vep.ref) && /^[ACGTN]+$/i.test(vep.alt)
   );
@@ -3315,6 +3564,28 @@ async function fetchFranklinClassification(
     }
   }
 
+  // Safety lock: when querying a known HGNC gene (non-genomic fallback), verify that Franklin's returned
+  // locus actually corresponds to our gene / transcript / HGVS.c (rejecting accidental 1-in-4 ref-base
+  // coincidences at an intergenic or unrelated-gene coordinate).
+  const isKnownGeneQuery = Boolean(gene && !/^chr/i.test(gene) && !/^clinvar:/i.test(gene));
+  if (franklinData && franklinData.classification && isKnownGeneQuery) {
+    const fGene = (franklinData.gene || '').trim().toUpperCase();
+    const fTxBase = franklinData.transcript ? parseTranscriptVersion(franklinData.transcript).base : '';
+    const targetTxBase = transcript ? parseTranscriptVersion(transcript).base : '';
+    const fCdot = (franklinData.c_dot || '').trim();
+
+    const sameGene = Boolean(fGene && fGene === gene.toUpperCase());
+    const sameTxBase = Boolean(fTxBase && targetTxBase && fTxBase === targetTxBase);
+    const sameHgvs = Boolean(fCdot && normalizedHgvs && matchesExactHgvs(fCdot, normalizedHgvs));
+
+    if (!sameGene && !sameTxBase && !sameHgvs) {
+      console.warn(
+        `[franklin] Rejected mismatched locus for ${gene} ${normalizedHgvs} (${genomicKey || 'unknown'}): Franklin returned gene=${fGene || 'intergenic'}, tx=${franklinData.transcript || '-'}, c_dot=${fCdot || '-'}`
+      );
+      franklinData = null;
+    }
+  }
+
   if (!franklinData || !franklinData.classification) {
     return {
       available: false,
@@ -3323,7 +3594,7 @@ async function fetchFranklinClassification(
       franklinScore: null,
       sourceMethod: 'Franklin API',
       franklinUrl,
-      genomeBuild,
+      genomeBuild: effectiveBuild,
       genomicKey,
       consequence: vep?.consequence,
       criteria: [],
@@ -3368,7 +3639,7 @@ async function fetchFranklinClassification(
     franklinTranscript: franklinData.transcript || undefined,
     sourceMethod: 'Franklin API',
     franklinUrl,
-    genomeBuild,
+    genomeBuild: effectiveBuild,
     genomicKey,
     consequence: vep?.consequence,
     criteria,
@@ -3528,11 +3799,14 @@ function parseProteinCodonRange(proteinP: string): { pStart: number; pEnd: numbe
     }
   }
 
-  // Frameshift: p.Ser1982ArgfsTer22, p.Ser1982fs, p.S1982Rfs*22
+  // Frameshift: p.Ser1982ArgfsTer22, p.Ser1982fs, p.S1982Rfs*22, p.S1982_L1983delinsRfs*22
   const fs = parseFrameshift(body);
   if (fs) {
     const pos = Number.parseInt(fs.pos, 10);
-    if (Number.isFinite(pos) && pos > 0) return { pStart: pos, pEnd: pos };
+    const endPos = fs.endPos ? Number.parseInt(fs.endPos, 10) : pos;
+    if (Number.isFinite(pos) && pos > 0 && Number.isFinite(endPos) && endPos > 0) {
+      return { pStart: Math.min(pos, endPos), pEnd: Math.max(pos, endPos) };
+    }
   }
 
   // Single substitution / synonymous / nonsense / start-loss: p.Arg1699Trp, p.Thr854=, p.Gln163Ter, p.Met1?
@@ -3542,9 +3816,9 @@ function parseProteinCodonRange(proteinP: string): { pStart: number; pEnd: numbe
     if (Number.isFinite(pos) && pos > 0) return { pStart: pos, pEnd: pos };
   }
 
-  // Single-residue del, dup, delins, ext, synonymous '=' or unknown '?': p.Phe508del, p.Ter100Argext*5, p.Met1?
+  // Single-residue del, dup, delins, ext, synonymous '=' or unknown '?': p.Phe508del, p.Ter100Argext*5, p.Ter100ext*5, p.Met1?
   const singleOp = body.match(
-    /^([A-Za-z*]{1,4})(\d+)(?:=|\?|del|dup|delins|[A-Za-z*]{1,4}ext)/i
+    /^([A-Za-z*]{1,4})(\d+)(?:=|\?|del|dup|delins|(?:[A-Za-z*]{1,4})?ext)/i
   );
   if (singleOp && normalizeSingleAa(singleOp[1])) {
     const pos = Number.parseInt(singleOp[2], 10);
@@ -4032,13 +4306,13 @@ async function resolveTranscriptByProteinChange(
 ): Promise<ProteinTranscriptResolution> {
   const hgvsStripped = stripDelDupTrailingBases(normalizedHgvs);
   const intronicAnchor = parseIntronicAnchor(normalizedHgvs);
-  // Intronic +/- rule: whenever HGVS.c has an intronic +/- offset (c.XXXX-P or c.XXXX+P),
-  // NEVER verify HGVS.p; verify ONLY c. consistency (exon boundary + reference nucleotide N at XXXX±P)
-  // across the gene's transcripts strictly in hierarchical priority order.
-  const isIntronicOffsetMode = intronicAnchor !== null;
+  // Intronic +/- rule: whenever HGVS.c has an intronic +/- offset (c.XXXX-P, c.XXXX+P, c.XXXX_XXXX+P, or UTR intronic c.-12+1),
+  // NEVER reject on HGVS.p (accepts blank, p.?, p.0, 1-letter AA, or 3-letter AA); verify c. consistency
+  // (exon boundary + reference nucleotide N at XXXX±P for coding introns) across transcripts in hierarchical priority order.
+  const isIntronicOffsetMode = intronicAnchor !== null || isAnyIntronicHgvs(normalizedHgvs);
   const expectNoProteinChange =
     isIntronicOffsetMode || isNoProteinChangeNotation(inputProteinChange);
-  const useExonBoundaryVerification = isIntronicOffsetMode;
+  const useExonBoundaryVerification = intronicAnchor !== null;
 
   // FIRST SAFETY CHECK (before any Ensembl/ClinVar/VEP HTTP call):
   // For coding-region substitutions, verify nucleotide position falls within 3n, 3n-1, or 3n-2 for codon n.
@@ -4416,7 +4690,9 @@ async function resolveTranscriptByProteinChange(
               .filter(Boolean);
             const xmlNpTokens = Array.from(
               new Set(
-                Array.from(xml.matchAll(/\bNP_\d+(?:\.\d+)?:(p\.[^\s<"|;,()]+)/gi)).map((m) => m[1])
+                Array.from(
+                  xml.matchAll(/\bNP_\d+(?:\.\d+)?:(p\.\([^)\s<"|;,]+\)|p\.[^\s<"|;,()]+)/gi)
+                ).map((m) => m[1])
               )
             );
             const directProtMatch = [...summaryProtTokens, ...xmlNpTokens].find((p) =>
@@ -4685,7 +4961,7 @@ async function resolveTranscriptByProteinChange(
       if (!sameTranscript && !sameCdna) return false;
 
       if (isIntronicOffsetMode) {
-        // Intronic +/- position: NEVER verify HGVS.p; accept based on transcript + c. consistency alone
+        // Intronic +/- position: NEVER reject on HGVS.p (accepts blank, p.?, p.0, 1-letter or 3-letter AA); accept based on transcript + c. consistency
         return true;
       }
 
@@ -4697,7 +4973,7 @@ async function resolveTranscriptByProteinChange(
         const hasSpliceOrNonCoding = terms.some((t) =>
           /splice|intron|utr|non_coding|upstream|downstream/i.test(t)
         );
-        return hasSpliceOrNonCoding && !tc.hgvsp;
+        return hasSpliceOrNonCoding;
       }
 
       if (!tc.hgvsp) return false;
@@ -5589,17 +5865,31 @@ export function lookupVariantCacheOnly(params: {
     const norm = normalizeHgvs(params.hgvs || '');
     const normalizedHgvs = norm.normalized;
     const isThreePrimeUtr = isThreePrimeUtrHgvs(normalizedHgvs);
+    const isIntronicKey = parseIntronicAnchor(normalizedHgvs) !== null || isAnyIntronicHgvs(normalizedHgvs);
+    const canonicalProtKey = canonicalizeProteinForCacheKey(params.proteinChange);
     const thirdKeyPart =
       params.mode === '3col_transcript'
         ? inputTranscript || 'MANE'
         : params.mode === '3col_protein'
           ? isThreePrimeUtr
             ? '3_PRIME_UTR'
-            : parseIntronicAnchor(normalizedHgvs) !== null
+            : isIntronicKey
               ? 'INTRONIC_C_ONLY'
-              : inputProteinChange || 'MANE'
+              : canonicalProtKey || 'MANE'
           : 'HIER_REF';
     cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+
+    let cached = scopedCache.get(cacheKey);
+    if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
+      const legacyKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+      cached = scopedCache.get(legacyKey);
+    }
+    if (!cached) return null;
+    return {
+      ...cached,
+      fromCache: true,
+      latencyMs: Date.now() - startMs,
+    };
   }
 
   const cached = scopedCache.get(cacheKey);
@@ -5904,20 +6194,26 @@ export async function annotateVariant(params: {
       validationState = 'BYPASS_ARITHMETIC';
     }
 
+    const isIntronicKey = parseIntronicAnchor(normalizedHgvs) !== null || isAnyIntronicHgvs(normalizedHgvs);
+    const canonicalProtKey = canonicalizeProteinForCacheKey(params.proteinChange);
     const thirdKeyPart =
       params.mode === '3col_transcript'
         ? inputTranscript || 'MANE'
         : params.mode === '3col_protein'
           ? isThreePrimeUtr
             ? '3_PRIME_UTR'
-            : parseIntronicAnchor(normalizedHgvs) !== null
+            : isIntronicKey
               ? 'INTRONIC_C_ONLY'
-              : inputProteinChange || 'MANE'
+              : canonicalProtKey || 'MANE'
           : 'HIER_REF';
     cacheKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
-      const cached = scopedCache.get(cacheKey);
+      let cached = scopedCache.get(cacheKey);
+      if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
+        const legacyKey = `v22|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+        cached = scopedCache.get(legacyKey);
+      }
       if (cached) {
         return {
           ...cached,
@@ -5942,7 +6238,7 @@ export async function annotateVariant(params: {
   if (
     params.mode === '3col_protein' &&
     !isThreePrimeUtrMode &&
-    (inputProteinChange || parseIntronicAnchor(normalizedHgvs) !== null)
+    (inputProteinChange || parseIntronicAnchor(normalizedHgvs) !== null || isAnyIntronicHgvs(normalizedHgvs))
   ) {
     let protRes = await resolveTranscriptByProteinChange(
       gene,
@@ -6216,7 +6512,8 @@ export async function annotateVariant(params: {
           delayMs,
           vepCoords,
           useNcbiApiKey,
-          requestApiKey
+          requestApiKey,
+          true
         );
       }
     } catch {
@@ -6325,31 +6622,50 @@ export async function annotateVariant(params: {
 
   // Step 3: Not in ClinVar -> Resolve real genomic coordinates via Ensembl VEP and query Franklin API directly.
   // NEVER calculate a local/homemade ACMG weighting; import Franklin's own weighted classification and criteria.
+  // Preserve verified GRCh38 coordinates whenever available so we can liftover to GRCh37 (for newer transcripts absent in GRCh37)
+  // or fall back cleanly to GRCh38 without ever mixing GRCh38 coordinates with an hg19 label.
+  let grch38Backup: VepGenomicResolution | null =
+    vepCoords && vepCoordsBuild === 'GRCh38' ? vepCoords : null;
+
   if (!vepAttempted && !vepCoords) {
     vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
       genomeBuild,
-      strictTranscript: params.mode === '2col_mane',
+      strictTranscript: Boolean(resolvedTranscript || params.mode === '2col_mane'),
     });
     if (vepCoords) {
       vepCoordsBuild = vepCoords.genomeBuild;
     } else if (genomeBuild === 'GRCh37') {
-      // Newer RefSeq isoforms (e.g. NM_001407...) may only exist on GRCh38 VEP
-      vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
+      // Newer RefSeq isoforms (e.g. NM_001407...) may only exist on GRCh38 VEP:
+      // resolve on GRCh38 first, then attempt official reference-verified GRCh38 -> GRCh37 liftover.
+      const resolved38 = await resolveWithEnsemblVep(gene, searchTranscript, normalizedHgvs, {
         genomeBuild: 'GRCh38',
-        strictTranscript: params.mode === '2col_mane',
+        strictTranscript: Boolean(resolvedTranscript || params.mode === '2col_mane'),
       });
-      if (vepCoords) vepCoordsBuild = vepCoords.genomeBuild;
+      if (resolved38) {
+        grch38Backup = resolved38;
+        const lifted37 = await liftoverGrch38ToGrch37(resolved38);
+        vepCoords = lifted37 ?? resolved38;
+        vepCoordsBuild = vepCoords.genomeBuild;
+      }
     }
   } else if (params.mode !== '4col_genomic' && vepCoords && vepCoordsBuild !== genomeBuild) {
-    const remapped = await resolveWithEnsemblVep(
+    if (vepCoordsBuild === 'GRCh38') {
+      grch38Backup = vepCoords;
+    }
+    let remapped = await resolveWithEnsemblVep(
       gene,
       resolvedTranscript || searchTranscript,
       normalizedHgvs,
       {
         genomeBuild,
-        strictTranscript: params.mode === '2col_mane',
+        strictTranscript: Boolean(resolvedTranscript || params.mode === '2col_mane'),
       }
     );
+    // If GRCh37 VEP cannot map a newer RefSeq transcript (or failed transiently), use official Ensembl GRCh38 -> GRCh37 liftover
+    // with GRCh37 reference-nucleotide verification so we obtain real, exact hg19 coordinates for that exact isoform!
+    if (!remapped && genomeBuild === 'GRCh37' && grch38Backup) {
+      remapped = await liftoverGrch38ToGrch37(grch38Backup);
+    }
     if (remapped) {
       vepCoordsBuild = remapped.genomeBuild;
       vepCoords = {
@@ -6435,20 +6751,18 @@ export async function annotateVariant(params: {
     finalFranklinNm,
     normalizedHgvs,
     vepCoords,
-    vepCoordsBuild
+    vepCoords.genomeBuild
   );
 
-  // If Franklin could not classify on GRCh37 (hg19), retry once with real GRCh38 (hg38) coordinates resolved via VEP
-  if (!franklinResult.available && vepCoordsBuild === 'GRCh37' && params.mode !== '4col_genomic') {
-    const vep38 = await resolveWithEnsemblVep(
-      gene,
-      finalFranklinNm || searchTranscript,
-      normalizedHgvs,
-      {
+  // If Franklin could not classify on GRCh37 (hg19), retry once with real GRCh38 (hg38) coordinates
+  // (reusing verified grch38Backup when already available to avoid redundant VEP round-trips)
+  if (!franklinResult.available && vepCoords.genomeBuild === 'GRCh37' && params.mode !== '4col_genomic') {
+    const vep38 =
+      grch38Backup ||
+      (await resolveWithEnsemblVep(gene, finalFranklinNm || searchTranscript, normalizedHgvs, {
         genomeBuild: 'GRCh38',
-        strictTranscript: params.mode === '2col_mane',
-      }
-    );
+        strictTranscript: Boolean(resolvedTranscript || params.mode === '2col_mane'),
+      }));
     if (vep38) {
       const retry38 = await fetchFranklinClassification(
         gene,

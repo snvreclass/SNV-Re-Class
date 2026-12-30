@@ -28,7 +28,7 @@ const __dirname = path.dirname(__filename);
 const GENE_REGEX = /^[A-Za-z0-9\-_@.]{1,32}$/;
 const HGVS_REGEX = /^[A-Za-z0-9._:+\-*?>()=\u2212\u2013\u2014\s]{1,120}$/;
 const TRANSCRIPT_REGEX = /^[A-Za-z0-9._-]{0,40}$/;
-const PROTEIN_REGEX = /^[A-Za-z0-9._:+\-*?=()/~,\u2212\u2013\u2014\s]{0,80}$/;
+const PROTEIN_REGEX = /^[A-Za-z0-9._:+\-*?=()\[\]/>~,\u2212\u2013\u2014\s]{0,200}$/;
 const NCBI_API_KEY_REGEX = /^[A-Za-z0-9_-]{8,80}$/;
 
 const CHROM_REGEX = /^(?:chr)?(?:[1-9]|1[0-9]|2[0-2]|X|Y|M|MT)$/i;
@@ -225,7 +225,9 @@ async function startServer() {
           return;
         }
         const isIntronicOrUtrHgvs =
-          /(?:^|[cn]\.)(?:\*?-?\d+[+~-]\d+|\*\d+|-\d+)/i.test(hgvs.replace(/\s+/g, ''));
+          /(?:^|[cn]\.)(?:\*?-?\d+[+~-]\d+|\*\d+|-\d+|[^_]+_\*?-?\d+[+~-]\d+)/i.test(
+            hgvs.replace(/\s+/g, '')
+          );
         if (proteinChange && !isIntronicOrUtrHgvs && !PROTEIN_REGEX.test(proteinChange)) {
           res.status(400).json({ error: 'Invalid HGVS.p protein change notation.' });
           return;
