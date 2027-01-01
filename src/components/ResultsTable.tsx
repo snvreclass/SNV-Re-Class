@@ -1666,23 +1666,34 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                               {localizeSingleTermVerdict(sub.verdict || sub.verdictEs, lang)}
                                             </td>
                                             <td className="py-2 px-3 text-slate-800 align-top">
-                                              {sub.submitter}
-                                              {sub.accession && (
-                                                <span className="text-slate-400 font-mono ml-1.5">
-                                                  {sub.accession}
-                                                </span>
+                                              <div>
+                                                {sub.submitter}
+                                                {sub.accession && (
+                                                  <span className="text-slate-400 font-mono ml-1.5">
+                                                    {sub.accession}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {sub.condition && (
+                                                <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                                                  {sub.condition}
+                                                </div>
                                               )}
                                             </td>
                                             <td className="py-2 px-3 text-slate-600 align-top">
-                                              {sub.reviewCriteria && (
+                                              {sub.reviewCriteria ? (
                                                 <div className="font-medium text-slate-700">
                                                   {sub.reviewCriteria}
                                                 </div>
-                                              )}
+                                              ) : sub.hasAssertionCriteria === false ? (
+                                                <div className="text-[11px] text-amber-700 italic">
+                                                  {lang === 'es' ? 'Sin criterios de aserción (0★)' : 'No assertion criteria (0★)'}
+                                                </div>
+                                              ) : null}
                                               {sub.comment && (
                                                 <div className="mt-0.5 leading-snug">{sub.comment}</div>
                                               )}
-                                              {!sub.reviewCriteria && !sub.comment && '—'}
+                                              {!sub.reviewCriteria && sub.hasAssertionCriteria !== false && !sub.comment && '—'}
                                             </td>
                                           </tr>
                                         ))}
@@ -1721,17 +1732,30 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                                     </div>
                                   </div>
 
-                                  {isSafeHttpsUrl(res.franklinResult.franklinUrl) && (
-                                    <a
-                                      href={res.franklinResult.franklinUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline whitespace-nowrap"
-                                    >
-                                      {rT.openInFranklin}
-                                      <ExternalLink className="w-3.5 h-3.5" />
-                                    </a>
-                                  )}
+                                  <div className="flex items-center gap-3 flex-wrap">
+                                    {res.foundInClinVar && res.clinvarVariationId && (
+                                      <a
+                                        href={`https://www.ncbi.nlm.nih.gov/clinvar/variation/${encodeURIComponent(res.clinvarVariationId)}/`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline whitespace-nowrap"
+                                      >
+                                        ClinVar ({res.clinvarAccession || res.clinvarVariationId})
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    )}
+                                    {isSafeHttpsUrl(res.franklinResult.franklinUrl) && (
+                                      <a
+                                        href={res.franklinResult.franklinUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:text-teal-900 hover:underline whitespace-nowrap"
+                                      >
+                                        {rT.openInFranklin}
+                                        <ExternalLink className="w-3.5 h-3.5" />
+                                      </a>
+                                    )}
+                                  </div>
                                 </div>
 
                                 <p className="text-xs text-slate-700 bg-white p-3 rounded-md border border-slate-200 leading-relaxed">

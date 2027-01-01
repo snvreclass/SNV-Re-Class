@@ -72,6 +72,8 @@ export interface ConflictingSubmission {
   verdictEs: string;
   dateLastEvaluated: string;
   reviewCriteria?: string;
+  hasAssertionCriteria?: boolean;
+  condition?: string;
   accession?: string;
   comment?: string;
 }

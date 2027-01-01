@@ -84,7 +84,13 @@ export function evaluateConflictingWeight(
   const counts: ConflictWeightCounts = { b: 0, lb: 0, vus: 0, lp: 0, p: 0 };
 
   if (Array.isArray(submissions) && submissions.length > 0) {
-    for (const s of submissions) {
+    // Match ClinVar's own aggregate rule: exclude 0-star "no assertion criteria provided" submissions
+    // (e.g. legacy OMIM entries) from conflict weighting whenever criteria-provided submissions exist.
+    const criteriaSubs = submissions.filter(
+      (s) => s.hasAssertionCriteria === true || (s.hasAssertionCriteria !== false && Boolean(s.reviewCriteria))
+    );
+    const activeSubs = criteriaSubs.length > 0 ? criteriaSubs : submissions;
+    for (const s of activeSubs) {
       const tier = classifySubmissionTier(s.verdict || s.verdictEs || '');
       if (tier) counts[tier] += 1;
     }

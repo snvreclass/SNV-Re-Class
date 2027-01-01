@@ -2690,6 +2690,31 @@ function normalizeVepGenomicAlleles(
   return { ref: rawRef, alt: rawAlt };
 }
 
+// Trim redundant common prefix/suffix bases from multi-base VCF alleles (delins/MNV) while
+// preserving the standard 1-bp VCF anchor on pure deletions and pure insertions.
+function minimizeVcfAlleles(
+  pos: number,
+  ref: string,
+  alt: string
+): { pos: number; ref: string; alt: string } {
+  let p = pos;
+  let r = ref.toUpperCase();
+  let a = alt.toUpperCase();
+  if (!/^[ACGTN]+$/.test(r) || !/^[ACGTN]+$/.test(a) || r === a) {
+    return { pos: p, ref: r, alt: a };
+  }
+  while (r.length > 1 && a.length > 1 && r[r.length - 1] === a[a.length - 1]) {
+    r = r.slice(0, -1);
+    a = a.slice(0, -1);
+  }
+  while (r.length > 1 && a.length > 1 && r[0] === a[0]) {
+    r = r.slice(1);
+    a = a.slice(1);
+    p += 1;
+  }
+  return { pos: p, ref: r, alt: a };
+}
+
 function parseVepVcfCoords(hit: {
   seq_region_name?: string;
   start?: number;
@@ -2700,21 +2725,23 @@ function parseVepVcfCoords(hit: {
   if (typeof hit.vcf_string === 'string') {
     const m = hit.vcf_string.trim().match(/^([^-]+)-(\d+)-([ACGTN]+)-([ACGTN]+)$/i);
     if (m) {
+      const min = minimizeVcfAlleles(Number(m[2]), m[3], m[4]);
       return {
         chr: m[1].replace(/^chr/i, ''),
-        pos: Number(m[2]),
-        ref: m[3].toUpperCase(),
-        alt: m[4].toUpperCase(),
+        pos: min.pos,
+        ref: min.ref,
+        alt: min.alt,
       };
     }
   }
   if (!hit.seq_region_name || !hit.start || !hit.allele_string) return null;
   const { ref, alt } = normalizeVepGenomicAlleles(hit.allele_string, hit.strand);
+  const min = minimizeVcfAlleles(hit.start, ref, alt);
   return {
     chr: String(hit.seq_region_name).replace(/^chr/i, ''),
-    pos: hit.start,
-    ref,
-    alt,
+    pos: min.pos,
+    ref: min.ref,
+    alt: min.alt,
   };
 }
 
@@ -2925,7 +2952,8 @@ function formatGenomicCoordinate(
   const cleanRef = (ref || '').trim().toUpperCase();
   const cleanAlt = (alt || '').trim().toUpperCase();
   if (/^[ACGTN]+$/.test(cleanRef) && /^[ACGTN]+$/.test(cleanAlt)) {
-    return `chr${normChr}-${posNum}-${cleanRef}-${cleanAlt}`;
+    const min = minimizeVcfAlleles(posNum, cleanRef, cleanAlt);
+    return `chr${normChr}-${min.pos}-${min.ref}-${min.alt}`;
   }
   const stopNum =
     stop !== undefined && stop !== null && stop !== ''
@@ -3026,31 +3054,89 @@ async function liftoverGrch38ToGrch37(
   return liftoverVepCoords(vep38, 'GRCh37');
 }
 
+function truncateAtWordBoundary(text: string, maxLen: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen - 1);
+  // Prefer ending at a complete sentence boundary when within the last 40% of the window
+  const minSentenceCut = Math.floor(maxLen * 0.6);
+  const lastPeriod = slice.lastIndexOf('. ');
+  if (lastPeriod >= minSentenceCut) {
+    return slice.slice(0, lastPeriod + 1).trim();
+  }
+  const minWordCut = Math.floor(maxLen * 0.5);
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace >= minWordCut) {
+    return `${slice.slice(0, lastSpace).replace(/[,;:\-–]+$/, '').trim()}...`;
+  }
+  return `${clean.slice(0, maxLen - 3).trim()}...`;
+}
+
 function classifyVerdictEn(rawEn: string): { category: VerdictCategory; labelEs: string } {
   const lower = rawEn.toLowerCase().trim();
+  const appendQualifiersEs = (base: string): string => {
+    let out = base;
+    if (/low\s+penetrance/.test(lower)) out += ' (baja penetrancia)';
+    if (/drug\s+response/.test(lower)) out += ' + respuesta a fármacos';
+    if (/risk\s+factor/.test(lower)) out += ' + factor de riesgo';
+    return out;
+  };
+
   if (lower.includes('conflicting')) {
     return { category: 'conflicting', labelEs: 'Interpretación conflictiva' };
   }
   if (lower.includes('uncertain significance') || lower === 'vus') {
-    return { category: 'vus', labelEs: 'Significado incierto (VUS)' };
+    return { category: 'vus', labelEs: appendQualifiersEs('Significado incierto (VUS)') };
   }
   if (lower.includes('pathogenic/likely pathogenic')) {
-    return { category: 'pathogenic', labelEs: 'Patogénica / Prob. patogénica' };
+    return { category: 'pathogenic', labelEs: appendQualifiersEs('Patogénica / Prob. patogénica') };
   }
   if (lower.includes('likely pathogenic')) {
-    return { category: 'likely_pathogenic', labelEs: 'Probablemente patogénica' };
+    return { category: 'likely_pathogenic', labelEs: appendQualifiersEs('Probablemente patogénica') };
   }
   if (lower.includes('pathogenic') && !lower.includes('benign')) {
-    return { category: 'pathogenic', labelEs: 'Patogénica' };
+    return { category: 'pathogenic', labelEs: appendQualifiersEs('Patogénica') };
   }
   if (lower.includes('benign/likely benign')) {
-    return { category: 'benign', labelEs: 'Benigna / Prob. benigna' };
+    return { category: 'benign', labelEs: appendQualifiersEs('Benigna / Prob. benigna') };
   }
   if (lower.includes('likely benign')) {
-    return { category: 'likely_benign', labelEs: 'Probablemente benigna' };
+    return { category: 'likely_benign', labelEs: appendQualifiersEs('Probablemente benigna') };
   }
   if (lower.includes('benign')) {
-    return { category: 'benign', labelEs: 'Benigna' };
+    return { category: 'benign', labelEs: appendQualifiersEs('Benigna') };
+  }
+
+  // Non-5-tier ClinVar classifications translated and normalized consistently
+  if (/^not\s+provided$|^no\s+classification\s+provided$/.test(lower)) {
+    return { category: 'other', labelEs: 'No proporcionada' };
+  }
+  if (lower.includes('drug response')) {
+    return { category: 'other', labelEs: 'Respuesta a fármacos' };
+  }
+  if (lower.includes('established risk allele')) {
+    return { category: 'other', labelEs: 'Alelo de riesgo establecido' };
+  }
+  if (lower.includes('likely risk allele')) {
+    return { category: 'other', labelEs: 'Probable alelo de riesgo' };
+  }
+  if (lower.includes('uncertain risk allele')) {
+    return { category: 'other', labelEs: 'Alelo de riesgo incierto' };
+  }
+  if (lower.includes('risk factor')) {
+    return { category: 'other', labelEs: 'Factor de riesgo' };
+  }
+  if (lower.includes('protective')) {
+    return { category: 'other', labelEs: 'Protectora' };
+  }
+  if (lower.includes('association')) {
+    return { category: 'other', labelEs: 'Asociación' };
+  }
+  if (lower === 'affects') {
+    return { category: 'other', labelEs: 'Efecto funcional' };
+  }
+  if (lower === 'other') {
+    return { category: 'other', labelEs: 'Otra clasificación' };
   }
   return { category: 'other', labelEs: rawEn || 'Otros' };
 }
@@ -3615,23 +3701,53 @@ async function fetchClinVarVcvXml(
 
       const commentText = extractText(cls['Comment']);
 
-      // Extract assertion method / criteria name if present
+      // Extract assertion method / criteria name if present (handling both single-node and array XML shapes)
       let reviewCriteria = '';
-      const attrSets = a['AttributeSet'];
-      if (Array.isArray(attrSets)) {
-        for (const aset of attrSets) {
-          const attrs = (aset as Record<string, unknown>)?.['Attribute'];
-          if (Array.isArray(attrs)) {
-            const methodAttr = attrs.find(
-              (at) => (at as Record<string, unknown>)?.['@_Type'] === 'AssertionMethod'
-            );
-            if (methodAttr) {
-              reviewCriteria = extractText(methodAttr);
-              break;
-            }
-          }
+      const rawAttrSets = a['AttributeSet'];
+      const attrSetList = Array.isArray(rawAttrSets) ? rawAttrSets : rawAttrSets ? [rawAttrSets] : [];
+      for (const aset of attrSetList) {
+        const rawAttrs = (aset as Record<string, unknown>)?.['Attribute'];
+        const attrList = Array.isArray(rawAttrs) ? rawAttrs : rawAttrs ? [rawAttrs] : [];
+        const methodAttr = attrList.find(
+          (at) => (at as Record<string, unknown>)?.['@_Type'] === 'AssertionMethod'
+        );
+        if (methodAttr) {
+          reviewCriteria = extractText(methodAttr);
+          break;
         }
       }
+
+      // Submission-level ReviewStatus determines whether this SCV counts toward ClinVar aggregate conflict
+      const subReviewStatus = extractText(cls['ReviewStatus']);
+      const hasAssertionCriteria =
+        Boolean(reviewCriteria) ||
+        (Boolean(subReviewStatus) && !/no assertion criteria|no classification/i.test(subReviewStatus));
+
+      // Extract primary condition / phenotype name(s) from <TraitSet><Trait><Name><ElementValue>
+      const conditionNames: string[] = [];
+      const traitSet = a['TraitSet'] as Record<string, unknown> | undefined;
+      const rawTraits = traitSet?.['Trait'];
+      const traitList = Array.isArray(rawTraits) ? rawTraits : rawTraits ? [rawTraits] : [];
+      for (const tr of traitList) {
+        const rawNames = (tr as Record<string, unknown>)?.['Name'];
+        const nameList = Array.isArray(rawNames) ? rawNames : rawNames ? [rawNames] : [];
+        const preferred = nameList.find((n) => {
+          const ev = (n as Record<string, unknown>)?.['ElementValue'] as Record<string, unknown> | undefined;
+          return String(ev?.['@_Type'] || '').toLowerCase() === 'preferred';
+        });
+        const picked = preferred ?? nameList[0];
+        const traitText = picked ? extractText((picked as Record<string, unknown>)?.['ElementValue'] ?? picked) : '';
+        if (traitText && !conditionNames.includes(traitText)) {
+          conditionNames.push(traitText);
+        }
+      }
+      const specificConditions = conditionNames.filter(
+        (c) => !/^not\s+(?:provided|specified)$/i.test(c.trim())
+      );
+      const conditionText =
+        specificConditions.length > 0
+          ? specificConditions.slice(0, 2).join('; ')
+          : conditionNames.slice(0, 1).join('; ');
 
       const { labelEs } = classifyVerdictEn(subVerdictEn);
       submissions.push({
@@ -3640,6 +3756,8 @@ async function fetchClinVarVcvXml(
         verdictEs: labelEs,
         dateLastEvaluated: subDate,
         reviewCriteria: reviewCriteria || undefined,
+        hasAssertionCriteria,
+        condition: conditionText || undefined,
         accession: scvAccession || undefined,
         comment: commentText || undefined,
       });
@@ -3647,6 +3765,20 @@ async function fetchClinVarVcvXml(
 
     // Sort submissions newest date first
     submissions.sort((a, b) => (a.dateLastEvaluated < b.dateLastEvaluated ? 1 : -1));
+
+    // If ClinVar's top-level GermlineClassification omitted @_DateLastEvaluated, fall back to the
+    // newest valid submission evaluation/update date (preferring criteria-provided submissions).
+    if (!verdictDate || verdictDate === 'No disponible') {
+      const validCriteriaDate = submissions.find(
+        (s) => s.hasAssertionCriteria && /^\d{4}-\d{2}-\d{2}$/.test(s.dateLastEvaluated)
+      )?.dateLastEvaluated;
+      const validAnyDate = submissions.find((s) =>
+        /^\d{4}-\d{2}-\d{2}$/.test(s.dateLastEvaluated)
+      )?.dateLastEvaluated;
+      if (validCriteriaDate || validAnyDate) {
+        verdictDate = validCriteriaDate || validAnyDate || verdictDate;
+      }
+    }
 
     // Synthesize VUS summary if VUS
     let vusSummary: string | undefined;
@@ -3660,12 +3792,12 @@ async function fetchClinVarVcvXml(
       );
 
       if (comments.length > 0) {
-        const excerpt = comments[0].length > 340 ? `${comments[0].slice(0, 337)}...` : comments[0];
+        const excerpt = truncateAtWordBoundary(comments[0], 340);
         vusSummary = `${excerpt}${
           criteriaSet.length > 0 ? ` (Cited criteria: ${criteriaSet.slice(0, 2).join('; ')}).` : ''
         }`;
       } else if (topLevelComment) {
-        vusSummary = topLevelComment.length > 340 ? `${topLevelComment.slice(0, 337)}...` : topLevelComment;
+        vusSummary = truncateAtWordBoundary(topLevelComment, 340);
       } else {
         const submitterList = submissions
           .slice(0, 3)
@@ -3784,11 +3916,15 @@ function mapFranklinClassification(rawClassification: string): {
         classificationEn: 'Likely pathogenic',
       };
     case 'moderatepathogenicsupport':
+      return {
+        classification: 'Significado incierto (VUS — Soporte patogénico moderado)',
+        classificationEn: 'Uncertain significance (VUS — Moderate Pathogenic Support)',
+      };
     case 'lowpathogenicsupport':
     case 'vusleaningpathogenic':
       return {
-        classification: 'Significado incierto (VUS — Tendencia patogénica)',
-        classificationEn: 'Uncertain significance (VUS — Leaning Pathogenic)',
+        classification: 'Significado incierto (VUS — Tendencia patogénica leve)',
+        classificationEn: 'Uncertain significance (VUS — Low Pathogenic Support)',
       };
     case 'uncertain':
     case 'uncertainsignificance':
@@ -3797,12 +3933,16 @@ function mapFranklinClassification(rawClassification: string): {
         classification: 'Significado incierto (VUS)',
         classificationEn: 'Uncertain significance (VUS)',
       };
-    case 'lowbenignsupport':
     case 'moderatebenignsupport':
+      return {
+        classification: 'Significado incierto (VUS — Soporte benigno moderado)',
+        classificationEn: 'Uncertain significance (VUS — Moderate Benign Support)',
+      };
+    case 'lowbenignsupport':
     case 'vusleaningbenign':
       return {
-        classification: 'Significado incierto (VUS — Tendencia benigna)',
-        classificationEn: 'Uncertain significance (VUS — Leaning Benign)',
+        classification: 'Significado incierto (VUS — Tendencia benigna leve)',
+        classificationEn: 'Uncertain significance (VUS — Low Benign Support)',
       };
     case 'likelybenign':
     case 'suspectedbenign':
@@ -4164,9 +4304,38 @@ async function fetchFranklinClassification(
   const criteria: AcmgCriterion[] = [];
   for (const rule of franklinData.rules ?? []) {
     const assessment = (rule.assessment || '').toUpperCase();
-    if (assessment !== 'MET' || !rule.name) continue;
-    const inf = parseFranklinInfluence(rule.acmg_influence, rule.name);
-    if (inf.noInfluence) continue;
+    const hasNumericWeight = typeof rule.weight === 'number' && Number.isFinite(rule.weight) && rule.weight !== 0;
+    const isUnmet = !assessment || /UNMET|NOT_MET|NOT_APPLICABLE|^NA$/.test(assessment);
+    if (!rule.name || (assessment !== 'MET' && (!hasNumericWeight || isUnmet))) continue;
+
+    let inf = parseFranklinInfluence(rule.acmg_influence, rule.name);
+    if (inf.noInfluence) {
+      if (!hasNumericWeight) continue;
+      // Franklin occasionally assigns non-zero Bayesian/point weight to a MET rule while marking acmg_influence as MetNoInfluence
+      const absW = Math.abs(rule.weight as number);
+      const direction: AcmgCriterion['direction'] = (rule.weight as number) < 0 ? 'Benigno' : 'Patogénico';
+      const strength: AcmgCriterion['strength'] =
+        absW >= 10
+          ? 'Independiente'
+          : absW >= 8
+            ? 'Muy fuerte'
+            : absW >= 4
+              ? 'Fuerte'
+              : absW >= 2
+                ? 'Moderado'
+                : 'Soporte';
+      const strengthSuffix =
+        absW >= 10
+          ? 'StandAlone'
+          : absW >= 8
+            ? 'VeryStrong'
+            : absW >= 4
+              ? 'Strong'
+              : absW >= 2
+                ? 'Moderate'
+                : 'Supporting';
+      inf = { direction, strength, strengthSuffix, noInfluence: false };
+    }
     criteria.push({
       code: formatFranklinRuleCode(rule.name, inf.strengthSuffix),
       strength: inf.strength,
@@ -5486,7 +5655,7 @@ async function resolveHistoricalRefSeqViaCdsSweep(params: {
           transcriptSource: target.source,
           liftedHgvsC: lifted.liftedHgvsC,
           historicalTranscript: cand.acc,
-          matchedProteinChange: normalizeProteinChange(sim.hgvsP),
+          matchedProteinChange: normalizeProteinChange(liftedSim.hgvsP),
           note: `Historical RefSeq CDS verified and lifted by unique flanking sequence: ${liftedLabel}.`,
           vepCoords: vepCheck,
         };
@@ -5523,7 +5692,7 @@ async function resolveHistoricalRefSeqViaCdsSweep(params: {
           transcriptSource: target.source,
           liftedHgvsC: liftedUtr.liftedHgvsC,
           historicalTranscript: cand.acc,
-          matchedProteinChange: normalizeProteinChange(sim.hgvsP),
+          matchedProteinChange: `${regionTag} (lifted from ${cand.acc} ${normalizeProteinChange(sim.hgvsP)})`,
           note: `Historical RefSeq CDS verified (${cand.acc}:${normalizedHgvs}, ${sim.hgvsP}) and lifted via full spliced mRNA to ${regionTag} on ${target.acc}:${liftedUtr.liftedHgvsC}.`,
           vepCoords: vepCheck,
         };
@@ -6102,6 +6271,9 @@ async function resolveTranscriptByRefNucleotide(
       requestApiKey,
     });
     if (histRefSweep) {
+      const filteredDiscarded = discardedTranscripts.filter(
+        (d) => !d.toUpperCase().startsWith(histRefSweep.resolvedTranscript.toUpperCase())
+      );
       return {
         resolvedTranscript: histRefSweep.resolvedTranscript,
         transcriptSource: histRefSweep.transcriptSource,
@@ -6109,7 +6281,7 @@ async function resolveTranscriptByRefNucleotide(
         proteinCheckStatus: 'matched',
         proteinCheckNote: `Hierarchical mapping (2-col): ${histRefSweep.note}`,
         maneWarning: `No current RefSeq matched ${codingAnchor.refAllele} at c.${codingAnchor.startPos}; verified on historical ${histRefSweep.historicalTranscript} and lifted to ${histRefSweep.resolvedTranscript}:${histRefSweep.liftedHgvsC}.`,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+        discardedTranscripts: filteredDiscarded.length > 0 ? filteredDiscarded : undefined,
         hadTransientError,
         vepCoords: histRefSweep.vepCoords,
       };
@@ -6128,6 +6300,9 @@ async function resolveTranscriptByRefNucleotide(
       requestApiKey,
     });
     if (histIntronic) {
+      const filteredDiscarded = discardedTranscripts.filter(
+        (d) => !d.toUpperCase().startsWith(histIntronic.resolvedTranscript.toUpperCase())
+      );
       return {
         resolvedTranscript: histIntronic.resolvedTranscript,
         transcriptSource: histIntronic.transcriptSource,
@@ -6135,7 +6310,7 @@ async function resolveTranscriptByRefNucleotide(
         proteinCheckStatus: 'matched',
         proteinCheckNote: `Hierarchical mapping (2-col): ${histIntronic.note}`,
         maneWarning: `No current RefSeq matched intronic boundary c.${intronicAnchor.anchorPos}${intronicAnchor.sign}${intronicAnchor.offset}; verified on historical ${histIntronic.historicalTranscript} and lifted to ${histIntronic.resolvedTranscript}:${histIntronic.liftedHgvsC}.`,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+        discardedTranscripts: filteredDiscarded.length > 0 ? filteredDiscarded : undefined,
         hadTransientError,
         vepCoords: histIntronic.vepCoords,
       };
@@ -6173,6 +6348,7 @@ async function resolveTranscriptByProteinChange(
   // NEVER reject on HGVS.p (accepts blank, p.?, p.0, 1-letter AA, or 3-letter AA); verify c. consistency
   // (exon boundary + reference nucleotide N at XXXX±P for coding introns) across transcripts in hierarchical priority order.
   const isIntronicOffsetMode = intronicAnchor !== null || isAnyIntronicHgvs(normalizedHgvs);
+  const isFivePrimeUtrExonic = !isIntronicOffsetMode && /^c\.-\d+(?![+-]\d)/i.test(normalizedHgvs);
   const expectNoProteinChange =
     isIntronicOffsetMode || isNoProteinChangeNotation(inputProteinChange);
   const useExonBoundaryVerification = intronicAnchor !== null;
@@ -6510,7 +6686,10 @@ async function resolveTranscriptByProteinChange(
                   summary: rec,
                   transcript: acc,
                   protein: isClinvarNoProteinMatch
-                    ? titleProtein || 'No protein change / splicing (p.0)'
+                    ? titleProtein ||
+                      (isFivePrimeUtrExonic
+                        ? "5' UTR / no direct protein change (p.0)"
+                        : 'No protein change / splicing (p.0)')
                     : titleProtein,
                   score,
                   source,
@@ -6649,7 +6828,9 @@ async function resolveTranscriptByProteinChange(
               if (!pair.siblingProtein || isNoProteinChangeNotation(pair.siblingProtein)) {
                 if (!cand.titleProtein || isNoProteinChangeNotation(cand.titleProtein)) {
                   proteinVerified = true;
-                  matchedP = 'No protein change / splicing (p.0)';
+                  matchedP = isFivePrimeUtrExonic
+                    ? "5' UTR / no direct protein change (p.0)"
+                    : 'No protein change / splicing (p.0)';
                 }
               }
             } else if (isSubstitutionCodonConsistent(normalizedHgvs, inputProteinChange)) {
@@ -6733,7 +6914,7 @@ async function resolveTranscriptByProteinChange(
         proteinCheckNote:
           best.customNote ||
           (expectNoProteinChange
-            ? `Transcript ${best.transcript} (${best.source}) confirmed with no direct protein change (splicing/intronic variant).`
+            ? `Transcript ${best.transcript} (${best.source}) confirmed with no direct protein change (${isFivePrimeUtrExonic ? "5' UTR variant" : 'splicing/intronic variant'}).`
             : `Transcript ${best.transcript} (${best.source}) confirmed with protein change ${best.protein}.`),
         clinvarMatch: { variationId: best.variationId, summary: best.summary },
         vepCoords: null,
@@ -7003,12 +7184,44 @@ async function resolveTranscriptByProteinChange(
           ? formatExonBoundaryBadge(verifiedBoundary, intronicAnchor, observedRef)
           : isIntronicOffsetMode
             ? 'Intronic position (+/- · c. verified)'
-            : 'No protein change / splicing (p.0)'
+            : isFivePrimeUtrExonic
+              ? "5' UTR / no direct protein change (p.0)"
+              : 'No protein change / splicing (p.0)'
         : normalizeProteinChange(matchingTc.hgvsp || inputProteinChange);
 
-      const scored = scoreTranscriptCandidate(finalAcc || cand.acc, catalog);
+      // Reconcile transcriptSource with Ensembl VEP's own MANE/canonical metadata so transient catalog misses
+      // never mislabel a MANE Select or canonical RefSeq transcript as "No canónico".
+      const finalBase = finalAcc ? parseTranscriptVersion(finalAcc).base : '';
+      const finalVer = finalAcc ? parseTranscriptVersion(finalAcc).version : 0;
+      if (matchingTc.mane_select && /^NM_/i.test(matchingTc.mane_select) && !catalog.maneSelect) {
+        catalog.maneSelect = matchingTc.mane_select.replace(/^nm_/i, 'NM_');
+      }
+      if (matchingTc.mane_plus_clinical && /^NM_/i.test(matchingTc.mane_plus_clinical)) {
+        const cleanMpc = matchingTc.mane_plus_clinical.replace(/^nm_/i, 'NM_');
+        if (!catalog.manePlusClinical.some((m) => parseTranscriptVersion(m).base === parseTranscriptVersion(cleanMpc).base)) {
+          catalog.manePlusClinical.push(cleanMpc);
+        }
+      }
+      let scored = scoreTranscriptCandidate(finalAcc || cand.acc, catalog);
+      if (finalBase && matchingTc.mane_select && parseTranscriptVersion(matchingTc.mane_select).base === finalBase) {
+        const maneVer = parseTranscriptVersion(matchingTc.mane_select).version;
+        scored =
+          finalVer >= maneVer || finalVer === 0
+            ? { score: 4000 + finalVer, source: 'MANE Select (Ensembl)' }
+            : { score: 3500 + finalVer, source: 'MANE Select (versión previa)' };
+      } else if (
+        finalBase &&
+        matchingTc.mane_plus_clinical &&
+        parseTranscriptVersion(matchingTc.mane_plus_clinical).base === finalBase
+      ) {
+        scored = { score: 3000 + finalVer, source: 'MANE Plus Clinical' };
+      } else if (scored.source === 'No canónico' && matchingTc.canonical === 1) {
+        scored = { score: 2000 + finalVer, source: 'Canónico (Ensembl/RefSeq)' };
+      }
+
       const vepObj = buildVepObj(matchingTc);
       vepObj.transcriptUsed = finalAcc;
+      const defaultNoProteinTag = isFivePrimeUtrExonic ? "5' UTR" : 'splicing/intronic';
 
       return {
         resolvedTranscript: finalAcc,
@@ -7021,8 +7234,8 @@ async function resolveTranscriptByProteinChange(
               ? `Transcript ${finalAcc} (${scored.source}) verified (no p. check): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmed in genomic sequence and Ensembl VEP).`
               : `Intronic position verified (no p. check): ${formatExonBoundaryNote(verifiedBoundary, intronicAnchor, observedRef)} (confirmed in Ensembl VEP).`
             : finalAcc
-              ? `Transcript ${finalAcc} (${scored.source}) verified via Ensembl VEP with no direct protein change (${matchingTc.consequence_terms?.[0] || 'splicing/intronic'}).`
-              : `Variant with no direct protein change verified via Ensembl VEP (${matchingTc.consequence_terms?.[0] || 'splicing/intronic'}).`
+              ? `Transcript ${finalAcc} (${scored.source}) verified via Ensembl VEP with no direct protein change (${matchingTc.consequence_terms?.[0] || defaultNoProteinTag}).`
+              : `Variant with no direct protein change verified via Ensembl VEP (${matchingTc.consequence_terms?.[0] || defaultNoProteinTag}).`
           : finalAcc
             ? `Transcript ${finalAcc} (${scored.source}) verified via Ensembl VEP with ${matchedP}.`
             : `Protein change ${matchedP} verified via Ensembl VEP (no associated NM_ identifier).`,
@@ -7106,7 +7319,7 @@ async function resolveTranscriptByProteinChange(
       proteinCheckNote:
         deferredClinvarHit.customNote ||
         (expectNoProteinChange
-          ? `Transcript ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmed with no direct protein change (splicing/intronic variant).`
+          ? `Transcript ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmed with no direct protein change (${isFivePrimeUtrExonic ? "5' UTR variant" : 'splicing/intronic variant'}).`
           : `Transcript ${deferredClinvarHit.transcript} (${deferredClinvarHit.source}) confirmed with protein change ${deferredClinvarHit.protein}.`),
       clinvarMatch: {
         variationId: deferredClinvarHit.variationId,
@@ -7274,6 +7487,9 @@ async function resolveTranscriptByProteinChange(
       requestApiKey,
     });
     if (histSweep) {
+      const filteredDiscarded = discardedTranscripts.filter(
+        (d) => !d.toUpperCase().startsWith(histSweep.resolvedTranscript.toUpperCase())
+      );
       return {
         resolvedTranscript: histSweep.resolvedTranscript,
         transcriptSource: histSweep.transcriptSource,
@@ -7281,7 +7497,7 @@ async function resolveTranscriptByProteinChange(
         matchedProteinChange: histSweep.matchedProteinChange,
         proteinCheckStatus: 'matched',
         proteinCheckNote: histSweep.note,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+        discardedTranscripts: filteredDiscarded.length > 0 ? filteredDiscarded : undefined,
         hadTransientError,
         clinvarMatch: null,
         vepCoords: histSweep.vepCoords,
@@ -7302,13 +7518,16 @@ async function resolveTranscriptByProteinChange(
       requestApiKey,
     });
     if (histIntronic) {
+      const filteredDiscarded = discardedTranscripts.filter(
+        (d) => !d.toUpperCase().startsWith(histIntronic.resolvedTranscript.toUpperCase())
+      );
       return {
         resolvedTranscript: histIntronic.resolvedTranscript,
         transcriptSource: histIntronic.transcriptSource,
         liftedHgvsC: histIntronic.liftedHgvsC,
         proteinCheckStatus: 'matched',
         proteinCheckNote: histIntronic.note,
-        discardedTranscripts: discardedTranscripts.length > 0 ? discardedTranscripts : undefined,
+        discardedTranscripts: filteredDiscarded.length > 0 ? filteredDiscarded : undefined,
         hadTransientError,
         clinvarMatch: null,
         vepCoords: histIntronic.vepCoords,
@@ -7394,10 +7613,10 @@ function buildGenomicCacheKey(
   alt: string
 ): string {
   if (ref.length + alt.length <= 140) {
-    return `v26|${genomeBuild}|4col_genomic|${chr}|${pos}|${ref}|${alt}`;
+    return `v28|${genomeBuild}|4col_genomic|${chr}|${pos}|${ref}|${alt}`;
   }
   const digest = crypto.createHash('sha256').update(`${ref}|${alt}`).digest('hex').slice(0, 16);
-  return `v26|${genomeBuild}|4col_genomic|${chr}|${pos}|sha:${digest}`;
+  return `v28|${genomeBuild}|4col_genomic|${chr}|${pos}|sha:${digest}`;
 }
 
 function formatFallbackGenomicHgvs(pos: number, ref: string, alt: string): string {
@@ -7884,7 +8103,7 @@ export function lookupVariantCacheOnly(params: {
   if (params.mode === '1col_clinvar') {
     const cleanId = normalizeClinvarVariationId(params.clinvarId || params.hgvs || params.gene);
     if (!cleanId) return null;
-    cacheKey = `v18|ANY|1col_clinvar|${cleanId}`;
+    cacheKey = `v28|ANY|1col_clinvar|${cleanId}`;
   } else if (params.mode === '4col_genomic') {
     const parsedCoords = normalizeGenomicCoords(params.chrom, params.pos, params.ref, params.alt);
     if (!parsedCoords) return null;
@@ -7911,11 +8130,11 @@ export function lookupVariantCacheOnly(params: {
               ? 'INTRONIC_C_ONLY'
               : canonicalProtKey || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v26|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v28|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     let cached = scopedCache.get(cacheKey);
     if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
-      const legacyKey = `v26|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+      const legacyKey = `v28|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
       cached = scopedCache.get(legacyKey);
     }
     if (!cached) return null;
@@ -8018,7 +8237,7 @@ export async function annotateVariant(params: {
       };
     }
 
-    cacheKey = `v18|ANY|1col_clinvar|${cleanId}`;
+    cacheKey = `v28|ANY|1col_clinvar|${cleanId}`;
     if (!params.bypassCache) {
       const cached = scopedCache.get(cacheKey);
       if (cached) {
@@ -8274,12 +8493,12 @@ export async function annotateVariant(params: {
               ? 'INTRONIC_C_ONLY'
               : canonicalProtKey || 'MANE'
           : 'HIER_REF';
-    cacheKey = `v26|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
+    cacheKey = `v28|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${thirdKeyPart}`;
 
     if (!params.bypassCache) {
       let cached = scopedCache.get(cacheKey);
       if (!cached && params.mode === '3col_protein' && !isThreePrimeUtr && !isIntronicKey && inputProteinChange && inputProteinChange !== canonicalProtKey) {
-        const legacyKey = `v26|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
+        const legacyKey = `v28|${genomeBuild}|${params.mode}|${gene}|${normalizedHgvs}|${inputProteinChange}`;
         cached = scopedCache.get(legacyKey);
       }
       if (cached) {
@@ -8638,6 +8857,20 @@ export async function annotateVariant(params: {
     }
   }
 
+  interface ClinVarFranklinFallback {
+    reason: 'not_provided' | 'zero_stars';
+    variationId: string;
+    accession: string;
+    verdictEn: string;
+    verdictEs: string;
+    reviewStatusEn: string;
+    coordsHg19?: string;
+    coordsHg38?: string;
+    fallbackResult: VariantAnnotationResult;
+  }
+  let clinvarFallback: ClinVarFranklinFallback | null = null;
+  let clinvarCoords38Seed: VepGenomicResolution | null = null;
+
   if (clinvarMatch) {
     const vcv = await fetchClinVarVcvXml(
       clinvarMatch.variationId,
@@ -8668,22 +8901,35 @@ export async function annotateVariant(params: {
 
     let conflictSummaryText: string | undefined;
     if (category === 'conflicting' && vcv.submissions.length > 0) {
+      // Match ClinVar's own aggregate rule: tally criteria-provided submissions when present so
+      // 0-star "no assertion criteria provided" records (e.g. legacy OMIM) do not distort the conflict count.
+      const criteriaSubs = vcv.submissions.filter(
+        (s) => s.hasAssertionCriteria === true || (s.hasAssertionCriteria !== false && Boolean(s.reviewCriteria))
+      );
+      const countedSubs = criteriaSubs.length > 0 ? criteriaSubs : vcv.submissions;
+      const excludedNoCriteriaCount = criteriaSubs.length > 0 ? vcv.submissions.length - criteriaSubs.length : 0;
+
       let benignCount = 0;
       let likelyBenignCount = 0;
       let vusCount = 0;
       let likelyPathogenicCount = 0;
       let pathogenicCount = 0;
+      let otherCount = 0;
 
-      for (const s of vcv.submissions) {
+      for (const s of countedSubs) {
         const subCat = classifyVerdictEn(s.verdict).category;
         if (subCat === 'benign') benignCount += 1;
         else if (subCat === 'likely_benign') likelyBenignCount += 1;
         else if (subCat === 'vus' && /uncertain|vus/i.test(s.verdict)) vusCount += 1;
         else if (subCat === 'likely_pathogenic') likelyPathogenicCount += 1;
         else if (subCat === 'pathogenic') pathogenicCount += 1;
+        else otherCount += 1;
       }
 
-      conflictSummaryText = `Benign: ${benignCount} | Likely benign: ${likelyBenignCount} | VUS: ${vusCount} | Likely pathogenic: ${likelyPathogenicCount} | Pathogenic: ${pathogenicCount}`;
+      const otherSuffix = otherCount > 0 ? ` | Other/Risk/Drug: ${otherCount}` : '';
+      const excludedSuffix =
+        excludedNoCriteriaCount > 0 ? ` (${excludedNoCriteriaCount} no-criteria excluded)` : '';
+      conflictSummaryText = `Benign: ${benignCount} | Likely benign: ${likelyBenignCount} | VUS: ${vusCount} | Likely pathogenic: ${likelyPathogenicCount} | Pathogenic: ${pathogenicCount}${otherSuffix}${excludedSuffix}`;
     }
 
     let coordsHg19 = vcv.coordsHg19;
@@ -8763,7 +9009,7 @@ export async function annotateVariant(params: {
       coordsHg19,
       coordsHg38,
       inputHgvs: inputHgvsDisplay,
-      normalizedHgvs,
+      normalizedHgvs: liftedHgvsForLookup || normalizedHgvs,
       isNearIntronic,
       inputTranscript,
       inputProteinChange: inputProteinChange || undefined,
@@ -8795,20 +9041,88 @@ export async function annotateVariant(params: {
       latencyMs: Date.now() - startMs,
     };
 
-    scopedCache.set(cacheKey, result);
-    console.info(
-      `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> ClinVar [${result.resolvedTranscript || '-'}] in ${result.latencyMs}ms`
-    );
-    return result;
+    const verdictLower = (vcv.verdictEn || '').trim().toLowerCase();
+    const isClinVarNotProvided =
+      !verdictLower ||
+      verdictLower === 'no disponible' ||
+      verdictLower === 'not provided' ||
+      verdictLower.includes('no classification provided') ||
+      verdictLower.includes('no classification for the single variant') ||
+      verdictLower.includes('no interpretation for the single variant') ||
+      verdictLower.includes('no assertion provided');
+
+    if (isClinVarNotProvided || stars === 0) {
+      clinvarFallback = {
+        reason: isClinVarNotProvided ? 'not_provided' : 'zero_stars',
+        variationId: clinvarMatch.variationId,
+        accession: vcv.accession,
+        verdictEn: vcv.verdictEn,
+        verdictEs: labelEs,
+        reviewStatusEn: vcv.reviewStatusEn,
+        coordsHg19,
+        coordsHg38,
+        fallbackResult: result,
+      };
+      // Seed genomic coordinates from ClinVar XML when VEP hasn't been queried yet so Franklin can run immediately
+      const parsed37 = parseFormattedVcfCoord(coordsHg19);
+      const parsed38 = parseFormattedVcfCoord(coordsHg38);
+      if (parsed38) {
+        clinvarCoords38Seed = {
+          ...parsed38,
+          genomeBuild: 'GRCh38',
+          consequence: vepCoords?.consequence || '',
+          impact: vepCoords?.impact || '',
+          spliceAiMax: null,
+          caddPhred: null,
+          alphaMissense: null,
+          transcriptUsed: resolvedTranscript,
+          geneSymbol: gene,
+        };
+      }
+      if (!vepCoords) {
+        const preferred =
+          genomeBuild === 'GRCh37'
+            ? parsed37
+              ? { coord: parsed37, build: 'GRCh37' as GenomeBuild }
+              : parsed38
+                ? { coord: parsed38, build: 'GRCh38' as GenomeBuild }
+                : null
+            : parsed38
+              ? { coord: parsed38, build: 'GRCh38' as GenomeBuild }
+              : parsed37
+                ? { coord: parsed37, build: 'GRCh37' as GenomeBuild }
+                : null;
+        if (preferred) {
+          vepCoords = {
+            ...preferred.coord,
+            genomeBuild: preferred.build,
+            consequence: '',
+            impact: '',
+            spliceAiMax: null,
+            caddPhred: null,
+            alphaMissense: null,
+            transcriptUsed: resolvedTranscript,
+            geneSymbol: gene,
+          };
+          vepCoordsBuild = preferred.build;
+        }
+      }
+    } else {
+      scopedCache.set(cacheKey, result);
+      console.info(
+        `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> ClinVar [${result.resolvedTranscript || '-'}] in ${result.latencyMs}ms`
+      );
+      return result;
+    }
   }
 
-  // Step 3: Not in ClinVar -> Resolve real genomic coordinates via Ensembl VEP and query Franklin API directly.
+  // Step 3: Not in ClinVar (or ClinVar Not provided / 0 stars) -> Resolve real genomic coordinates via Ensembl VEP and query Franklin API directly.
   // NEVER calculate a local/homemade ACMG weighting; import Franklin's own weighted classification and criteria.
   // Preserve verified GRCh38 coordinates whenever available so we can liftover to GRCh37 (for newer transcripts absent in GRCh37)
   // or fall back cleanly to GRCh38 without ever mixing GRCh38 coordinates with an hg19 label.
   let attemptedLiftTo37 = false;
   let grch38Backup: VepGenomicResolution | null =
-    vepCoords && vepCoordsBuild === 'GRCh38' ? vepCoords : null;
+    (vepCoords && vepCoordsBuild === 'GRCh38' ? vepCoords : null) ?? clinvarCoords38Seed;
 
   if (!vepAttempted && !vepCoords) {
     vepCoords = await resolveWithEnsemblVep(gene, searchTranscript, effectiveHgvsForLookup, {
@@ -8870,6 +9184,15 @@ export async function annotateVariant(params: {
   }
 
   if (!vepCoords) {
+    if (clinvarFallback) {
+      // Preserve the ClinVar 0-star / Not provided entry rather than downgrading it to not_found when genomic mapping fails
+      const preserved = {
+        ...clinvarFallback.fallbackResult,
+        latencyMs: Date.now() - startMs,
+      };
+      scopedCache.set(cacheKey, preserved);
+      return preserved;
+    }
     let notFoundEs = 'Variante no mapeable en Ensembl/ClinVar';
     let notFoundEn = 'Variant unmappable in Ensembl/ClinVar';
     if (params.mode === '4col_genomic') {
@@ -8947,18 +9270,26 @@ export async function annotateVariant(params: {
   // If Franklin on GRCh37 (hg19) failed OR returned a non-neutral score/classification with 0 formal MET ACMG criteria
   // (known Franklin hg19 API inconsistency where e.g. PM2 stays UNMET on hg19 despite all sub-rules met, while MET on hg38),
   // retry once with verified GRCh38 (hg38) coordinates and adopt hg38 when it succeeds / recovers MET criteria.
-  const franklinHasEmptyCriteriaAnomaly =
+  const hasFranklinDirectionMismatch = (res: FranklinAcmgResult): boolean => {
+    if (!res.available || res.franklinScore === null || res.franklinScore === undefined) return false;
+    if (res.franklinScore < 0 && !res.criteria.some((c) => c.direction === 'Benigno')) return true;
+    if (res.franklinScore > 0 && !res.criteria.some((c) => c.direction === 'Patogénico')) return true;
+    return false;
+  };
+
+  const franklinHasCriteriaAnomaly =
     franklinResult.available &&
-    franklinResult.criteria.length === 0 &&
-    ((franklinResult.franklinScore !== null && franklinResult.franklinScore !== 0) ||
-      Boolean(
-        franklinResult.franklinRawClassification &&
-          franklinResult.franklinRawClassification.toLowerCase() !== 'uncertain'
-      ));
+    ((franklinResult.criteria.length === 0 &&
+      ((franklinResult.franklinScore !== null && franklinResult.franklinScore !== 0) ||
+        Boolean(
+          franklinResult.franklinRawClassification &&
+            franklinResult.franklinRawClassification.toLowerCase() !== 'uncertain'
+        ))) ||
+      hasFranklinDirectionMismatch(franklinResult));
 
   if (
     vepCoords.genomeBuild === 'GRCh37' &&
-    ((!franklinResult.available && params.mode !== '4col_genomic') || franklinHasEmptyCriteriaAnomaly)
+    ((!franklinResult.available && params.mode !== '4col_genomic') || franklinHasCriteriaAnomaly)
   ) {
     const vep38 =
       grch38Backup ||
@@ -8978,9 +9309,13 @@ export async function annotateVariant(params: {
         'GRCh38',
         approvedGeneSymbol
       );
+      const retryFixesMismatch =
+        hasFranklinDirectionMismatch(franklinResult) && !hasFranklinDirectionMismatch(retry38);
       if (
         retry38.available &&
-        (!franklinResult.available || retry38.criteria.length > franklinResult.criteria.length)
+        (!franklinResult.available ||
+          retry38.criteria.length > franklinResult.criteria.length ||
+          retryFixesMismatch)
       ) {
         franklinResult = retry38;
       }
@@ -9012,14 +9347,37 @@ export async function annotateVariant(params: {
       geneCatalogCache.get(gene)?.data?.chromosome
   );
 
+  if (clinvarFallback) {
+    const cleanFranklinSummary = franklinResult.summaryText.replace(/^Not found in ClinVar\.?\s*/i, '');
+    const clinvarReasonPrefix =
+      clinvarFallback.reason === 'not_provided'
+        ? `ClinVar (${clinvarFallback.accession}) has no classification provided (${clinvarFallback.verdictEn || 'Not provided'}). Evaluated with Franklin — `
+        : `ClinVar (${clinvarFallback.accession}) has 0/4 review stars (${clinvarFallback.verdictEn || 'Unclassified'}; ${clinvarFallback.reviewStatusEn || 'no assertion criteria provided'}). Evaluated with Franklin — `;
+    franklinResult = {
+      ...franklinResult,
+      summaryText: `${clinvarReasonPrefix}${cleanFranklinSummary}`,
+    };
+  }
+
+  const franklinPrefixEs = clinvarFallback
+    ? clinvarFallback.reason === 'not_provided'
+      ? 'ClinVar (Not provided)'
+      : 'ClinVar (0★)'
+    : 'No en ClinVar';
+  const franklinPrefixEn = clinvarFallback
+    ? clinvarFallback.reason === 'not_provided'
+      ? 'ClinVar (Not provided)'
+      : `ClinVar (0 stars: ${clinvarFallback.verdictEn || 'Unclassified'})`
+    : 'Not in ClinVar';
+
   const result: VariantAnnotationResult = {
     cacheKey,
     gene,
     chromosome: resolvedFranklinChromosome,
-    coordsHg19: franklinCoordsHg19,
-    coordsHg38: franklinCoordsHg38,
+    coordsHg19: franklinCoordsHg19 || clinvarFallback?.coordsHg19,
+    coordsHg38: franklinCoordsHg38 || clinvarFallback?.coordsHg38,
     inputHgvs: inputHgvsDisplay,
-    normalizedHgvs,
+    normalizedHgvs: liftedHgvsForLookup || normalizedHgvs,
     isNearIntronic,
     inputTranscript,
     inputProteinChange: inputProteinChange || undefined,
@@ -9031,16 +9389,22 @@ export async function annotateVariant(params: {
     validationState,
     discardedTranscripts,
     maneWarning,
-    foundInClinVar: false,
+    foundInClinVar: Boolean(clinvarFallback),
+    clinvarVariationId: clinvarFallback?.variationId,
+    clinvarAccession: clinvarFallback?.accession,
     category: 'franklin',
     verdictLabelEs: franklinResult.available
-      ? `No en ClinVar — ${franklinResult.classification}`
-      : 'No en ClinVar — Sin respuesta de Franklin',
+      ? clinvarFallback
+        ? `${franklinPrefixEs} → ${franklinResult.classification}`
+        : `${franklinPrefixEs} — ${franklinResult.classification}`
+      : `${franklinPrefixEs} — Sin respuesta de Franklin`,
     verdictRawEn: franklinResult.available
-      ? `Not in ClinVar (${franklinResult.classificationEn})`
-      : 'Not in ClinVar (Franklin unavailable)',
+      ? `${franklinPrefixEn} (${franklinResult.classificationEn})`
+      : `${franklinPrefixEn} (Franklin unavailable)`,
     verdictDate: new Date().toISOString().slice(0, 10),
-    reviewStatusEn: 'Franklin API',
+    reviewStatusEn: clinvarFallback
+      ? `Franklin API (ClinVar: ${clinvarFallback.reviewStatusEn || '0 stars'})`
+      : 'Franklin API',
     reviewStrengthLabel:
       franklinResult.available && franklinResult.franklinScore !== null && franklinResult.franklinScore !== undefined
         ? `Franklin score: ${franklinResult.franklinScore}`
@@ -9048,7 +9412,9 @@ export async function annotateVariant(params: {
           ? 'Franklin'
           : '',
     reviewStars: 0,
-    sourceLabel: 'Franklin',
+    sourceLabel: clinvarFallback
+      ? `Franklin (ClinVar ${clinvarFallback.reason === 'not_provided' ? 'Not provided' : '0★'})`
+      : 'Franklin',
     sourceUrl: franklinResult.franklinUrl,
     franklinResult,
     fromCache: false,
@@ -9060,7 +9426,7 @@ export async function annotateVariant(params: {
     scopedCache.set(cacheKey, result);
   }
   console.info(
-    `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> Franklin [${result.resolvedTranscript || '-'}] (${franklinResult.available ? franklinResult.classificationEn : 'unavailable'}) in ${result.latencyMs}ms`
+    `[annotate] ${gene} ${normalizedHgvs} (${params.mode}) -> Franklin${clinvarFallback ? ` [from ClinVar ${clinvarFallback.reason}]` : ''} [${result.resolvedTranscript || '-'}] (${franklinResult.available ? franklinResult.classificationEn : 'unavailable'}) in ${result.latencyMs}ms`
   );
   return result;
 }

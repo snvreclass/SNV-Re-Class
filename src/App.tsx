@@ -663,11 +663,13 @@ function AppContent() {
           : result.resolvedTranscript || input.transcript || '—',
       source: result.fromCache
         ? 'Caché local'
-        : result.foundInClinVar
-          ? 'ClinVar (NCBI)'
-          : result.proteinCheckStatus === 'not_matched'
+        : result.category === 'franklin'
+          ? 'Franklin / ACMG'
+          : result.foundInClinVar
             ? 'ClinVar (NCBI)'
-            : 'Franklin / ACMG',
+            : result.proteinCheckStatus === 'not_matched'
+              ? 'ClinVar (NCBI)'
+              : 'Franklin / ACMG',
       latencyMs: result.latencyMs,
       status: 'completado',
       verdictLabelEs:

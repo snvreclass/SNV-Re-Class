@@ -249,8 +249,30 @@ export function localizeSingleTermVerdict(raw: string, lang: Language): string {
   if (low.includes('conflict')) {
     return VERDICT_BY_CATEGORY[lang].conflicting;
   }
-  // Check VUS / Uncertain BEFORE pathogenic/benign so "VUS — Leaning Pathogenic/Benign" stays VUS
+  // Check VUS / Uncertain BEFORE pathogenic/benign so "VUS — Leaning/Moderate/Low Pathogenic/Benign" stays VUS
   if (low.includes('uncertain') || low.includes('vus') || low.includes('incierto')) {
+    if (low.includes('moderate pathogenic') || low.includes('soporte patogénico moderado') || low.includes('soporte patogenico moderado')) {
+      const mpVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Moderate Pathogenic Support)',
+        de: 'Unklare Signifikanz (VUS — Moderater pathogener Hinweis)',
+        fr: 'Signification incertaine (VUS — Support pathogène modéré)',
+        it: 'Significato incerto (VUS — Supporto patogenico moderato)',
+        es: 'Significado incierto (VUS — Soporte patogénico moderado)',
+        pt: 'Significado incerto (VUS — Suporte patogénico moderado)',
+      };
+      return mpVus[lang];
+    }
+    if (low.includes('low pathogenic') || low.includes('tendencia patogénica leve') || low.includes('tendencia patogenica leve')) {
+      const lowpVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Low Pathogenic Support)',
+        de: 'Unklare Signifikanz (VUS — Leichte Tendenz pathogen)',
+        fr: 'Signification incertaine (VUS — Faible tendance pathogène)',
+        it: 'Significato incerto (VUS — Lieve tendenza patogenica)',
+        es: 'Significado incierto (VUS — Tendencia patogénica leve)',
+        pt: 'Significado incerto (VUS — Tendência patogénica leve)',
+      };
+      return lowpVus[lang];
+    }
     if (low.includes('leaning pathogenic') || low.includes('tendencia patog')) {
       const lpVus: Record<Language, string> = {
         en: 'Uncertain significance (VUS — Leaning Pathogenic)',
@@ -261,6 +283,28 @@ export function localizeSingleTermVerdict(raw: string, lang: Language): string {
         pt: 'Significado incerto (VUS — Tendência patogénica)',
       };
       return lpVus[lang];
+    }
+    if (low.includes('moderate benign') || low.includes('soporte benigno moderado')) {
+      const mbVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Moderate Benign Support)',
+        de: 'Unklare Signifikanz (VUS — Moderater benigner Hinweis)',
+        fr: 'Signification incertaine (VUS — Support bénin modéré)',
+        it: 'Significato incerto (VUS — Supporto benigno moderato)',
+        es: 'Significado incierto (VUS — Soporte benigno moderado)',
+        pt: 'Significado incerto (VUS — Suporte benigno moderado)',
+      };
+      return mbVus[lang];
+    }
+    if (low.includes('low benign') || low.includes('tendencia benigna leve')) {
+      const lowbVus: Record<Language, string> = {
+        en: 'Uncertain significance (VUS — Low Benign Support)',
+        de: 'Unklare Signifikanz (VUS — Leichte Tendenz benigne)',
+        fr: 'Signification incertaine (VUS — Faible tendance bénigne)',
+        it: 'Significato incerto (VUS — Lieve tendenza benigna)',
+        es: 'Significado incierto (VUS — Tendencia benigna leve)',
+        pt: 'Significado incerto (VUS — Tendência benigna leve)',
+      };
+      return lowbVus[lang];
     }
     if (low.includes('leaning benign') || low.includes('tendencia benign')) {
       const lbVus: Record<Language, string> = {
@@ -275,17 +319,157 @@ export function localizeSingleTermVerdict(raw: string, lang: Language): string {
     }
     return VERDICT_BY_CATEGORY[lang].vus;
   }
+
+  const appendQualifiers = (base: string): string => {
+    let out = base;
+    if (low.includes('low penetrance') || low.includes('baja penetrancia')) {
+      const q: Record<Language, string> = {
+        en: ' (low penetrance)',
+        de: ' (niedrige Penetranz)',
+        fr: ' (faible pénétrance)',
+        it: ' (bassa penetranza)',
+        es: ' (baja penetrancia)',
+        pt: ' (baixa penetrância)',
+      };
+      out += q[lang];
+    }
+    if (low.includes('drug response') || low.includes('respuesta a fármacos') || low.includes('respuesta a farmacos')) {
+      const q: Record<Language, string> = {
+        en: ' + drug response',
+        de: ' + Arzneimittelreaktion',
+        fr: ' + réponse médicamenteuse',
+        it: ' + risposta ai farmaci',
+        es: ' + respuesta a fármacos',
+        pt: ' + resposta a fármacos',
+      };
+      out += q[lang];
+    }
+    if (low.includes('risk factor') || low.includes('factor de riesgo')) {
+      const q: Record<Language, string> = {
+        en: ' + risk factor',
+        de: ' + Risikofaktor',
+        fr: ' + facteur de risque',
+        it: ' + fattore di rischio',
+        es: ' + factor de riesgo',
+        pt: ' + fator de risco',
+      };
+      out += q[lang];
+    }
+    return out;
+  };
+
   if (low.includes('likely pathogenic') || low.includes('probablemente patog')) {
-    return VERDICT_BY_CATEGORY[lang].likely_pathogenic;
+    return appendQualifiers(VERDICT_BY_CATEGORY[lang].likely_pathogenic);
   }
   if (low.includes('pathogenic') || low.includes('patogénica') || low.includes('patogenica')) {
-    return VERDICT_BY_CATEGORY[lang].pathogenic;
+    return appendQualifiers(VERDICT_BY_CATEGORY[lang].pathogenic);
   }
   if (low.includes('likely benign') || low.includes('probablemente benign')) {
-    return VERDICT_BY_CATEGORY[lang].likely_benign;
+    return appendQualifiers(VERDICT_BY_CATEGORY[lang].likely_benign);
   }
   if (low.includes('benign') || low.includes('benigna')) {
-    return VERDICT_BY_CATEGORY[lang].benign;
+    return appendQualifiers(VERDICT_BY_CATEGORY[lang].benign);
+  }
+
+  // Non-5-tier ClinVar classifications
+  if (/^not\s+provided$|^no\s+classification\s+provided$|^no\s+proporcionada$/.test(low)) {
+    const t: Record<Language, string> = {
+      en: 'Not provided',
+      de: 'Nicht angegeben',
+      fr: 'Non fourni',
+      it: 'Non fornito',
+      es: 'No proporcionada',
+      pt: 'Não fornecida',
+    };
+    return t[lang];
+  }
+  if (low.includes('drug response') || low.includes('respuesta a fármacos') || low.includes('respuesta a farmacos')) {
+    const t: Record<Language, string> = {
+      en: 'Drug response',
+      de: 'Arzneimittelreaktion',
+      fr: 'Réponse médicamenteuse',
+      it: 'Risposta ai farmaci',
+      es: 'Respuesta a fármacos',
+      pt: 'Resposta a fármacos',
+    };
+    return t[lang];
+  }
+  if (low.includes('established risk allele') || low.includes('alelo de riesgo establecido')) {
+    const t: Record<Language, string> = {
+      en: 'Established risk allele',
+      de: 'Etabliertes Risikoallel',
+      fr: 'Allèle de risque établi',
+      it: 'Allele di rischio stabilito',
+      es: 'Alelo de riesgo establecido',
+      pt: 'Alelo de risco estabelecido',
+    };
+    return t[lang];
+  }
+  if (low.includes('likely risk allele') || low.includes('probable alelo de riesgo')) {
+    const t: Record<Language, string> = {
+      en: 'Likely risk allele',
+      de: 'Wahrscheinliches Risikoallel',
+      fr: 'Allèle de risque probable',
+      it: 'Probabile allele di rischio',
+      es: 'Probable alelo de riesgo',
+      pt: 'Provável alelo de risco',
+    };
+    return t[lang];
+  }
+  if (low.includes('risk factor') || low.includes('factor de riesgo')) {
+    const t: Record<Language, string> = {
+      en: 'Risk factor',
+      de: 'Risikofaktor',
+      fr: 'Facteur de risque',
+      it: 'Fattore di rischio',
+      es: 'Factor de riesgo',
+      pt: 'Fator de risco',
+    };
+    return t[lang];
+  }
+  if (low.includes('protective') || low.includes('protectora')) {
+    const t: Record<Language, string> = {
+      en: 'Protective',
+      de: 'Schützend',
+      fr: 'Protecteur',
+      it: 'Protettivo',
+      es: 'Protectora',
+      pt: 'Protetora',
+    };
+    return t[lang];
+  }
+  if (low.includes('association') || low.includes('asociación') || low.includes('asociacion')) {
+    const t: Record<Language, string> = {
+      en: 'Association',
+      de: 'Assoziation',
+      fr: 'Association',
+      it: 'Associazione',
+      es: 'Asociación',
+      pt: 'Associação',
+    };
+    return t[lang];
+  }
+  if (low === 'affects' || low.includes('efecto funcional')) {
+    const t: Record<Language, string> = {
+      en: 'Affects',
+      de: 'Funktionaler Effekt',
+      fr: 'Effet fonctionnel',
+      it: 'Effetto funzionale',
+      es: 'Efecto funcional',
+      pt: 'Efeito funcional',
+    };
+    return t[lang];
+  }
+  if (low === 'other' || low === 'otra clasificación' || low === 'otra clasificacion') {
+    const t: Record<Language, string> = {
+      en: 'Other',
+      de: 'Sonstige',
+      fr: 'Autre',
+      it: 'Altro',
+      es: 'Otra clasificación',
+      pt: 'Outra classificação',
+    };
+    return t[lang];
   }
   return raw;
 }
@@ -402,7 +586,8 @@ export function localizeVerdictLabel(
   result?: VariantAnnotationResult
 ): string {
   if (category === 'other') {
-    return result?.verdictRawEn || verdictLabelEs || VERDICT_BY_CATEGORY[lang].other;
+    const rawOther = result?.verdictRawEn || verdictLabelEs || '';
+    return rawOther ? localizeSingleTermVerdict(rawOther, lang) : VERDICT_BY_CATEGORY[lang].other;
   }
   if (category === 'not_found') {
     const key = verdictLabelEs || inferLegacyNotFoundKey(result);
@@ -415,15 +600,26 @@ export function localizeVerdictLabel(
   if (lang === 'es') return verdictLabelEs;
 
   if (category === 'franklin') {
+    const isClinVarFallback = Boolean(result?.foundInClinVar);
+    const isNotProvidedFallback =
+      isClinVarFallback && /not provided/i.test(result?.verdictRawEn || verdictLabelEs || '');
+    const cvPrefix = isClinVarFallback
+      ? isNotProvidedFallback
+        ? 'ClinVar (Not provided) → '
+        : 'ClinVar (0★) → '
+      : '';
     if (result?.franklinResult && result.franklinResult.available === false) {
-      return localizeSingleTermVerdict('unavailable', lang);
+      return `${cvPrefix}${localizeSingleTermVerdict('unavailable', lang)}`;
     }
     const clsRaw = result?.franklinResult?.classificationEn || verdictLabelEs || '';
     const localizedCls = clsRaw ? localizeSingleTermVerdict(clsRaw, lang) : '';
-    return localizedCls ? `Franklin: ${localizedCls}` : VERDICT_BY_CATEGORY[lang].franklin;
+    return localizedCls ? `${cvPrefix}Franklin: ${localizedCls}` : `${cvPrefix}${VERDICT_BY_CATEGORY[lang].franklin}`;
   }
   if (category === 'error') {
     return VERDICT_BY_CATEGORY[lang].error;
+  }
+  if (result?.verdictRawEn && /low penetrance|drug response|risk factor/i.test(result.verdictRawEn)) {
+    return localizeSingleTermVerdict(result.verdictRawEn, lang);
   }
   return VERDICT_BY_CATEGORY[lang][category] || verdictLabelEs;
 }
